@@ -1,0 +1,38 @@
+[package]
+name = "kvm-desktop"
+description = "Native desktop entry point for the USB KVM Card client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "usb-kvm-card"
+path = "src/main.rs"
+
+[dependencies]
+# The desktop shell is the only crate that ever opens a legacy YAML file, so the
+# deprecated `serde_yaml` dependency is enabled here instead of everywhere.
+kvm-core = { workspace = true, features = ["legacy-yaml"] }
+kvm-ui = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+hidapi = { workspace = true }
+nokhwa = { workspace = true }
+image = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+rfd = { workspace = true }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

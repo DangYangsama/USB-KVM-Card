@@ -1,0 +1,23 @@
+# Rust workspace build directory
+Client/target/
+
+# PlatformIO build output and downloaded platform packages
+Firmware/.pio/
+
+# Editor and tooling state
+.idea/
+*.user
+*.suo
+
+# Local logs and temporary captures
+*.log
+logs*.txt
+argcheck.txt
+Client/docs/*-probe.png
+Client/docs/*-debug.png
+
+# Python leftovers
+__pycache__/
+*.pyc
+.venv/
+venv/

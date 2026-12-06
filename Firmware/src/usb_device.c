@@ -1,0 +1,450 @@
+/* Based on Jancgk's firmware, modified from WCH CH583 source.
+ * Copyright (c) 2021 Nanjing Qinheng Microelectronics Co., Ltd.
+ * This software and its binary are used for microcontrollers manufactured by WCH.
+ */
+#include "CH58x_common.h"
+#include "usb_descriptors.h"
+#include "usb_device.h"
+
+enum {
+    EP_CONTROL = 0,
+    EP_COMMAND = 1,
+    EP_KEYBOARD = 1,
+    EP_MOUSE = 2,
+    EP_LAST_RESET = 3,
+    EP_SHARED = 4,
+    EP_PACKET_SIZE = USB_EP0_PACKET_SIZE,
+    EP0_IDLE = UEP_R_RES_ACK | UEP_T_RES_NAK,
+    EP0_SETUP_TOGGLES = RB_UEP_R_TOG | RB_UEP_T_TOG,
+};
+
+typedef struct {
+    uint8_t control[3 * EP_PACKET_SIZE]; /* EP0 + EP4 OUT + EP4 IN */
+    uint8_t data[3][2 * EP_PACKET_SIZE]; /* EP1–EP3 OUT + IN */
+} UsbDma;
+
+_Static_assert(sizeof(USB_SETUP_REQ) == 8, "USB SETUP packet layout");
+_Static_assert(sizeof(UsbDma) == 9 * EP_PACKET_SIZE, "USB DMA layout");
+
+typedef struct {
+    const uint8_t *descriptor;
+    uint16_t remaining;
+    uint8_t request;
+    uint8_t configuration;
+    uint8_t idle;
+    uint8_t protocol;
+    uint8_t remote_wakeup;
+} UsbControl;
+
+typedef struct {
+    volatile uint8_t *control;
+    volatile uint8_t *tx_length;
+} UsbEndpoint;
+
+typedef struct {
+    volatile uint8_t *flags;
+    volatile uint8_t *status;
+    volatile uint8_t *misc;
+    volatile uint8_t *address;
+    volatile uint8_t *rx_length;
+    UsbDma *dma;
+    UsbControl *setup;
+    UsbEndpoint ep[EP_SHARED + 1];
+    bool controlled;
+} UsbPort;
+
+static UsbDma usb1_dma __attribute__((aligned(4)));
+static UsbDma usb2_dma __attribute__((aligned(4)));
+static UsbControl usb1_setup;
+static UsbControl usb2_setup;
+
+#define ENDPOINT(prefix, n) {&R8_##prefix##n##_CTRL, &R8_##prefix##n##_T_LEN}
+
+static const UsbPort usb1 = {
+    .flags = &R8_USB_INT_FG, .status = &R8_USB_INT_ST, .misc = &R8_USB_MIS_ST,
+    .address = &R8_USB_DEV_AD, .rx_length = &R8_USB_RX_LEN,
+    .dma = &usb1_dma, .setup = &usb1_setup,
+    .ep = {ENDPOINT(UEP, 0), ENDPOINT(UEP, 1), ENDPOINT(UEP, 2), ENDPOINT(UEP, 3), ENDPOINT(UEP, 4)},
+};
+
+static const UsbPort usb2 = {
+    .flags = &R8_USB2_INT_FG, .status = &R8_USB2_INT_ST, .misc = &R8_USB2_MIS_ST,
+    .address = &R8_USB2_DEV_AD, .rx_length = &R8_USB2_RX_LEN,
+    .dma = &usb2_dma, .setup = &usb2_setup,
+    .ep = {ENDPOINT(U2EP, 0), ENDPOINT(U2EP, 1), ENDPOINT(U2EP, 2), ENDPOINT(U2EP, 3), ENDPOINT(U2EP, 4)},
+    .controlled = true,
+};
+
+static uint8_t *out_buffer(const UsbPort *port, uint8_t endpoint)
+{
+    return endpoint == EP_SHARED ? port->dma->control + EP_PACKET_SIZE
+                                 : port->dma->data[endpoint - 1];
+}
+
+static void arm_input(const UsbEndpoint *ep, uint8_t length)
+{
+    *ep->tx_length = length;
+    *ep->control = (*ep->control & ~MASK_UEP_T_RES) | UEP_T_RES_ACK;
+}
+
+static void send_input(const UsbPort *port, uint8_t endpoint, const uint8_t *data, uint8_t length)
+{
+    memcpy(out_buffer(port, endpoint) + EP_PACKET_SIZE, data, length);
+    arm_input(&port->ep[endpoint], length);
+}
+
+void kvm_usb_send_reply(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
+{
+    send_input(&usb1, EP_COMMAND, report, KVM_COMMAND_REPORT_SIZE);
+}
+
+void kvm_usb_send_keyboard(const uint8_t report[KVM_KEYBOARD_REPORT_SIZE])
+{
+    send_input(&usb2, EP_KEYBOARD, report, KVM_KEYBOARD_REPORT_SIZE);
+}
+
+void kvm_usb_send_mouse(const uint8_t report[KVM_MOUSE_REPORT_SIZE])
+{
+    send_input(&usb2, EP_MOUSE, report, KVM_MOUSE_REPORT_SIZE);
+}
+
+static uint8_t packet_length(uint16_t remaining)
+{
+    return remaining > USB_EP0_PACKET_SIZE ? USB_EP0_PACKET_SIZE : remaining;
+}
+
+static void limit_response(UsbControl *state, uint16_t max_length)
+{
+    if (state->remaining > max_length) {
+        state->remaining = max_length;
+    }
+}
+
+static void copy_descriptor_packet(const UsbPort *port, uint8_t length)
+{
+    if (length != 0 && port->setup->descriptor != NULL) {
+        memcpy(port->dma->control, port->setup->descriptor, length);
+        port->setup->descriptor += length;
+    }
+}
+
+static bool hid_setup(const UsbPort *port, const USB_SETUP_REQ *request)
+{
+    UsbControl *state = port->setup;
+    uint8_t *buffer = port->dma->control;
+
+    switch (request->bRequest) {
+    case DEF_USB_SET_IDLE:
+        /* The original USB2 handler also reads USB1's EP0 byte here. */
+        state->idle = usb1_dma.control[3];
+        return true;
+    case DEF_USB_SET_REPORT:
+        return true;
+    case DEF_USB_SET_PROTOCOL:
+        state->protocol = (uint8_t)request->wValue;
+        return true;
+    case DEF_USB_GET_IDLE:
+        buffer[0] = state->idle;
+        return true;
+    case DEF_USB_GET_PROTOCOL:
+        buffer[0] = state->protocol;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static volatile uint8_t *feature_endpoint(const UsbPort *port, uint16_t address)
+{
+    const uint16_t number = address & ~0x80;
+    const uint8_t last = port->controlled ? EP_LAST_RESET : EP_COMMAND;
+
+    return (number >= 1 && number <= last) ? port->ep[number].control : NULL;
+}
+
+static bool change_feature(const UsbPort *port, const USB_SETUP_REQ *request, bool enable)
+{
+    switch (request->bRequestType & USB_REQ_RECIP_MASK) {
+    case USB_REQ_RECIP_ENDP: {
+        const uint16_t address = enable ? request->wIndex : (uint8_t)request->wIndex;
+        volatile uint8_t *control = feature_endpoint(port, address);
+        if (control == NULL) {
+            return false;
+        }
+        if (address & 0x80) {
+            *control = (*control & ~(RB_UEP_T_TOG | MASK_UEP_T_RES)) |
+                       (enable ? UEP_T_RES_STALL : UEP_T_RES_NAK);
+        } else {
+            *control = (*control & ~(RB_UEP_R_TOG | MASK_UEP_R_RES)) |
+                       (enable ? UEP_R_RES_STALL : UEP_R_RES_ACK);
+        }
+        return true;
+    }
+    case USB_REQ_RECIP_DEVICE:
+        if (request->wValue == 1) {
+            port->setup->remote_wakeup = enable;
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void get_status(const UsbPort *port, const USB_SETUP_REQ *request)
+{
+    uint8_t *buffer = port->dma->control;
+
+    switch (request->bRequestType & USB_REQ_RECIP_MASK) {
+    case USB_REQ_RECIP_ENDP: {
+        volatile uint8_t *control = feature_endpoint(port, request->wIndex);
+        buffer[0] = 0;
+        if (control != NULL) {
+            if (request->wIndex & 0x80) {
+                buffer[0] = (*control & (RB_UEP_T_TOG | MASK_UEP_T_RES)) == UEP_T_RES_STALL;
+            } else {
+                buffer[0] = (*control & (RB_UEP_R_TOG | MASK_UEP_R_RES)) == UEP_R_RES_STALL;
+            }
+        }
+        break;
+    }
+    case USB_REQ_RECIP_DEVICE:
+        buffer[0] = port->setup->remote_wakeup ? 2 : 0;
+        break;
+    }
+    buffer[1] = 0;
+    limit_response(port->setup, 2);
+}
+
+static bool standard_setup(const UsbPort *port, const USB_SETUP_REQ *request)
+{
+    UsbControl *state = port->setup;
+    uint8_t *buffer = port->dma->control;
+
+    switch (request->bRequest) {
+    case USB_GET_DESCRIPTOR: {
+        UsbDescriptor descriptor = usb_descriptor(port->controlled, request->wValue, request->wIndex);
+        if (descriptor.bytes == NULL) {
+            return false;
+        }
+        state->descriptor = descriptor.bytes;
+        limit_response(state, descriptor.length);
+        copy_descriptor_packet(port, packet_length(state->remaining));
+        return true;
+    }
+    case USB_SET_ADDRESS:
+        state->remaining = (uint8_t)request->wValue;
+        return true;
+    case USB_GET_CONFIGURATION:
+        buffer[0] = state->configuration;
+        limit_response(state, 1);
+        return true;
+    case USB_SET_CONFIGURATION:
+        state->configuration = (uint8_t)request->wValue;
+        return true;
+    case USB_CLEAR_FEATURE:
+    case USB_SET_FEATURE:
+        return change_feature(port, request, request->bRequest == USB_SET_FEATURE);
+    case USB_GET_INTERFACE:
+        buffer[0] = 0;
+        limit_response(state, 1);
+        return true;
+    case USB_SET_INTERFACE:
+        return true;
+    case USB_GET_STATUS:
+        get_status(port, request);
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void handle_setup(const UsbPort *port)
+{
+    const UsbEndpoint *ep0 = &port->ep[EP_CONTROL];
+    UsbControl *state = port->setup;
+    USB_SETUP_REQ request;
+
+    *ep0->control = EP0_SETUP_TOGGLES | EP0_IDLE;
+    memcpy(&request, port->dma->control, sizeof(request));
+    state->remaining = request.wLength;
+    state->request = request.bRequest;
+
+    bool supported = true;
+    switch (request.bRequestType & USB_REQ_TYP_MASK) {
+    case USB_REQ_TYP_STANDARD:
+        supported = standard_setup(port, &request);
+        break;
+    case USB_REQ_TYP_CLASS:
+        supported = hid_setup(port, &request);
+        break;
+    default: /* Vendor and reserved requests were acknowledged without action. */
+        break;
+    }
+
+    if (!supported) {
+        *ep0->control = EP0_SETUP_TOGGLES | UEP_R_RES_STALL | UEP_T_RES_STALL;
+        if (!port->controlled) {
+            printf("Ready_Stall = %d\n", 1);
+        }
+        return;
+    }
+
+    uint8_t length = 0;
+    if (request.bRequestType & USB_REQ_TYP_IN) {
+        length = packet_length(state->remaining);
+        state->remaining -= length;
+    }
+    *ep0->tx_length = length;
+    *ep0->control = EP0_SETUP_TOGGLES | UEP_R_RES_ACK | UEP_T_RES_ACK;
+}
+
+static void handle_control_in(const UsbPort *port)
+{
+    const UsbEndpoint *ep0 = &port->ep[EP_CONTROL];
+    UsbControl *state = port->setup;
+
+    switch (state->request) {
+    case USB_GET_DESCRIPTOR: {
+        uint8_t length = packet_length(state->remaining);
+        copy_descriptor_packet(port, length);
+        state->remaining -= length;
+        *ep0->tx_length = length;
+        *ep0->control ^= RB_UEP_T_TOG;
+        break;
+    }
+    case USB_SET_ADDRESS:
+        *port->address = (*port->address & RB_UDA_GP_BIT) | state->remaining;
+        *ep0->control = EP0_IDLE;
+        break;
+    case USB_SET_FEATURE:
+        break;
+    default:
+        *ep0->tx_length = 0;
+        *ep0->control = EP0_IDLE;
+        if (!port->controlled) {
+            printf("Ready_STATUS = %d\n", 1);
+        }
+        break;
+    }
+}
+
+static void handle_data_out(const UsbPort *port, uint8_t endpoint)
+{
+    if (!(*port->status & RB_UIS_TOG_OK)) {
+        return;
+    }
+
+    const UsbEndpoint *ep = &port->ep[endpoint];
+    uint8_t *out = out_buffer(port, endpoint);
+    *ep->control ^= RB_UEP_R_TOG;
+    uint8_t length = *port->rx_length;
+    if (!port->controlled) {
+        /* The existing protocol snapshots the first ten bytes regardless of RX_LEN. */
+        uint8_t command[KVM_COMMAND_REPORT_SIZE];
+        memcpy(command, out, sizeof(command));
+        kvm_handle_command(command);
+        return;
+    }
+
+    /* Legacy USB2 loopback for OUT endpoints not advertised by its descriptors. */
+    uint8_t *in = out + EP_PACKET_SIZE;
+    for (uint8_t i = 0; i < length; ++i) {
+        in[i] = ~out[i];
+    }
+    arm_input(ep, length);
+}
+
+static void handle_token(const UsbPort *port, uint8_t token, uint8_t endpoint)
+{
+    if (endpoint == EP_CONTROL) {
+        if (token == UIS_TOKEN_IN) {
+            handle_control_in(port);
+        } else if (token == UIS_TOKEN_OUT) {
+            (void)*port->rx_length;
+            if (port->controlled && port->setup->request == DEF_USB_SET_REPORT) {
+                kvm_set_keyboard_leds(port->dma->control[0]);
+            }
+        }
+        return;
+    }
+
+    if (endpoint > (port->controlled ? EP_SHARED : EP_COMMAND)) {
+        return;
+    }
+    if (token == UIS_TOKEN_OUT) {
+        handle_data_out(port, endpoint);
+    } else if (token == UIS_TOKEN_IN) {
+        volatile uint8_t *control = port->ep[endpoint].control;
+        *control ^= RB_UEP_T_TOG;
+        *control = (*control & ~MASK_UEP_T_RES) | UEP_T_RES_NAK;
+        if (!port->controlled) {
+            printf("Ready_IN_EP1 = %d\n", 1);
+        }
+    }
+}
+
+static void handle_interrupt(const UsbPort *port)
+{
+    uint8_t flags = *port->flags;
+
+    if (flags & RB_UIF_TRANSFER) {
+        if ((*port->status & MASK_UIS_TOKEN) != MASK_UIS_TOKEN) {
+            uint8_t status = *port->status;
+            handle_token(port, status & MASK_UIS_TOKEN, status & MASK_UIS_ENDP);
+            *port->flags = RB_UIF_TRANSFER;
+        }
+        if (*port->status & RB_UIS_SETUP_ACT) {
+            handle_setup(port);
+            *port->flags = RB_UIF_TRANSFER;
+        }
+    } else if (flags & RB_UIF_BUS_RST) {
+        *port->address = 0;
+        for (uint8_t i = 0; i <= EP_LAST_RESET; ++i) {
+            *port->ep[i].control = EP0_IDLE;
+        }
+        *port->flags = RB_UIF_BUS_RST;
+    } else if (flags & RB_UIF_SUSPEND) {
+        const bool suspended = (*port->misc & RB_UMS_SUSPEND) != 0;
+        if (!port->controlled) {
+            if (suspended) {
+                printf("Ready_Sleep = %d\n", 0);
+            } else {
+                printf("Ready_WeakUp = %d\n", 1);
+            }
+        }
+        *port->flags = RB_UIF_SUSPEND;
+    } else {
+        *port->flags = flags;
+    }
+}
+
+void kvm_usb_init(void)
+{
+    pEP0_RAM_Addr = usb1_dma.control;
+    pEP1_RAM_Addr = usb1_dma.data[0];
+    pEP2_RAM_Addr = usb1_dma.data[1];
+    pEP3_RAM_Addr = usb1_dma.data[2];
+    pU2EP0_RAM_Addr = usb2_dma.control;
+    pU2EP1_RAM_Addr = usb2_dma.data[0];
+    pU2EP2_RAM_Addr = usb2_dma.data[1];
+    pU2EP3_RAM_Addr = usb2_dma.data[2];
+
+    USB_DeviceInit();
+    USB2_DeviceInit();
+    PFIC_EnableIRQ(USB_IRQn);
+    PFIC_EnableIRQ(USB2_IRQn);
+}
+
+__INTERRUPT
+__HIGH_CODE
+void USB_IRQHandler(void)
+{
+    handle_interrupt(&usb1);
+}
+
+__INTERRUPT
+__HIGH_CODE
+void USB2_IRQHandler(void)
+{
+    handle_interrupt(&usb2);
+}

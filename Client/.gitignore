@@ -1,0 +1,11 @@
+# Rust build output
+/target/
+
+# Editor and tooling state
+/.vs/
+/.vscode/
+*.user
+
+# Local logs from debugging runs
+*.log
+logs*.txt

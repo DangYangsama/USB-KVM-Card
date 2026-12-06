@@ -1,0 +1,12 @@
+# One toolchain for every machine and for CI.
+#
+# The exact version is pinned (not "stable") so `cargo fmt` and `cargo clippy`
+# cannot start reporting different things from one week to the next. Keep this
+# in sync with the version documented in README.md.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+# The shared crates are checked against the Web target in CI, so the target is
+# part of the toolchain instead of an extra `rustup target add` step.
+targets = ["wasm32-unknown-unknown"]

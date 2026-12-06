@@ -1,0 +1,52 @@
+name: Client CI
+
+# The desktop client lives in `Client/`; the firmware and the repository root are
+# not built here.
+on:
+  push:
+    paths:
+      - "Client/**"
+      - ".github/workflows/client.yml"
+  pull_request:
+    paths:
+      - "Client/**"
+      - ".github/workflows/client.yml"
+
+# A newer push to the same branch makes the older run irrelevant.
+concurrency:
+  group: client-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (fmt, clippy, tests, wasm)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: Client
+    steps:
+      - uses: actions/checkout@v4
+
+      # `Client/rust-toolchain.toml` pins the version and asks for rustfmt,
+      # clippy and the wasm32-unknown-unknown target.
+      - name: Install the pinned Rust toolchain
+        run: rustup show
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Client -> target
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
+
+      # The planned Web client reuses both shared crates. Compiling them for
+      # wasm32 keeps native-only APIs (Instant, std::fs, threads) out of them.
+      - name: Web readiness of the shared crates
+        run: cargo check -p kvm-core -p kvm-ui --target wasm32-unknown-unknown

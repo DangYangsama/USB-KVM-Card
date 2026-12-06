@@ -1,0 +1,26 @@
+[package]
+name = "kvm-core"
+description = "Platform independent protocol, input state and configuration core for the USB KVM Card client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# One-way import of the previous Python client's `config.yaml`.
+#
+# It is a feature because `serde_yaml` is deprecated upstream and a Web build
+# should not have to download a YAML parser it can never use: only the desktop
+# shell opens legacy YAML files.
+legacy-yaml = ["dep:serde_yaml"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
