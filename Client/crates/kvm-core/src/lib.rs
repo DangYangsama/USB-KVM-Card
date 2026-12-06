@@ -10,13 +10,18 @@ pub mod protocol;
 pub mod shortcut;
 pub mod text;
 
-pub use config::Config;
+pub use config::{Config, MouseModePref};
 pub use geometry::{content_rect, remote_position, DisplayMode, Rect};
 pub use keyboard::{KeyOutcome, KeyboardState, KEY_SLOT_COUNT};
 pub use keymap::PhysicalKey;
-pub use mouse::{MouseButton, MouseState, PointerPosition, WheelAccumulator};
+pub use mouse::{
+    MouseButton, MouseMode, MouseState, PointerPosition, RelativeAccumulator, WheelAccumulator,
+};
 pub use plan::{PlanKind, PlanPlayer, SendPlan, TextPlanError};
-pub use protocol::{Payload, Reply, ReplyError, ReplyKind, UsbSwitchMode, UsbSwitchStatus};
+pub use protocol::{
+    HidProtocol, MouseConfigFlags, MouseConfigStatus, MouseTopology, Payload, Reply, ReplyError,
+    ReplyKind, UsbSwitchMode, UsbSwitchStatus,
+};
 pub use shortcut::{Chord, Preset};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

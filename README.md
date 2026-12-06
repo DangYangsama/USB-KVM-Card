@@ -12,14 +12,19 @@
 - 枚举并连接 UVC 采集设备，选择分辨率、帧率与像素格式（Auto / MJPEG / YUYV / NV12）。
 - Fit / Stretch 两种画面显示模式，实时 FPS 统计，一键截图。
 - 绝对坐标鼠标、滚轮与键盘转发；默认 `F12` 释放鼠标，窗口失焦时自动释放。
+- **鼠标 Boot / Report 双模**：`Auto` 按目标机实际协议自动切换；BIOS/UEFI 下使用相对指针并锁定本机光标，桌面下使用绝对坐标；也可手动强制任一模式。
+- 相对模式支持灵敏度调节、亚像素累加与大幅位移拆包，无视频信号时仍可盲控目标机。
 - 预设快捷键、自定义组合键、文本输入（可选择适合 BIOS/UEFI 的慢速节奏）。
 - 查询键盘 LED（Num / Caps / Scroll）、切换 USB 数据通道、重启 MCU。
 - 深色 / 浅色主题，配置自动保存。
 
 **固件**
 
-- CH582F @ 60 MHz，双 USB 端口：控制端（厂商 HID）+ 被控端（键盘 / 绝对坐标鼠标）。
-- 10 字节命令协议，支持键盘、鼠标、LED、复位、WS2812B 灯珠与 USB 切换。
+- CH582F @ 60 MHz，双 USB 端口：控制端（厂商 HID）+ 被控端（键盘 / 相对鼠标 / 绝对鼠标复合设备）。
+- `IF1` 为无 Report ID 的 4 字节 Boot 超集相对鼠标（`03/01/02`，`[buttons, dx, dy, wheel]`），`IF2` 为 6 字节 Report 绝对鼠标（`03/00/00`）。
+- 按接口隔离 HID 状态，支持 `GET/SET_PROTOCOL`、`GET/SET_IDLE`、`GET_REPORT`，复位与重新配置默认回到 Report 协议。
+- 10 字节命令协议，支持键盘、相对/绝对鼠标、鼠标配置查询、LED、复位、WS2812B 灯珠与 USB 切换。
+- 可选 `Dual / BootOnly / AbsOnly` 受控侧拓扑，切换时仅重新枚举被控端 USB，控制端全程在线；拓扑可写入 DataFlash 掉电保存。
 - UART1 115200 调试日志；可选硬件 USB 数据切换。
 
 ## 快速开始
@@ -52,7 +57,8 @@ cargo run --release -p kvm-desktop
 2. CH582F 的控制端 USB 接入本机，被控端 USB 接入目标机。
 3. 启动客户端，在左上角选择采集设备；连接成功后点击 **Start control**。
 4. 移动鼠标、输入键盘即可操作目标机；按 `F12`（可在设置中修改）退出控制。
-5. 快捷键、文本发送与 USB 切换位于右侧面板和 **Controls** 菜单。
+5. 目标机进入 BIOS/UEFI 时，固件会上报 `SET_PROTOCOL(0)`，`Auto` 模式自动切换为相对指针并锁定本机光标；按 `F12` 释放。桌面环境下自动回到绝对坐标。
+6. 快捷键、文本发送与 USB 切换位于右侧面板和 **Controls** 菜单；鼠标模式与受控侧拓扑在右侧 **Mouse** 行和设置对话框中调整。
 
 ## 目录结构
 
@@ -73,9 +79,19 @@ cargo run --release -p kvm-desktop
 | USB 端口 | VID:PID | 用途 |
 | --- | --- | --- |
 | 控制端 | `413D:2107` | 厂商 HID（Usage Page `0xFF00`），接收 10 字节命令 |
-| 被控端 | `413D:2108` | 键盘 + 绝对坐标鼠标，供目标机识别 |
+| 被控端 | `413D:2108` | 键盘 + 相对鼠标 + 绝对鼠标（`bcdDevice` 随拓扑变化） |
 
-命令字节：`1` 键盘、`2` 鼠标、`3` 键盘 LED、`4` MCU 复位、`5` WS2812B、`6` USB 切换。完整定义见 `Client/crates/kvm-core/src/protocol.rs` 与 `Firmware/src/kvm.c`。
+被控端接口：
+
+| 接口 | 角色 | Class / SubClass / Protocol | 端点 | 报文 |
+| --- | --- | --- | --- | --- |
+| `IF0` | Boot 键盘 | `03 / 01 / 01` | `EP1 IN` | 8 字节 |
+| `IF1` | Boot/Report 相对鼠标 | `03 / 01 / 02` | `EP2 IN` | 4 字节 `[buttons, dx, dy, wheel]` |
+| `IF2` | Report 绝对鼠标 | `03 / 00 / 00` | `EP3 IN` | 6 字节 `[buttons, x16, y16, wheel]` |
+
+命令字节：`1` 键盘、`2` 绝对鼠标、`3` 键盘 LED、`4` MCU 复位、`5` WS2812B、`6` USB 切换、`7` 相对鼠标、`8` 鼠标配置。完整定义见 `Client/crates/kvm-core/src/protocol.rs` 与 `Firmware/src/kvm.c`。
+
+`CMD_MOUSE_CFG (8)` 帧：`B[2]=0x00` 查询，`B[2]=0x01` 设置（`B[3]=topology`, `B[4]=flags`），应答 `B[2]=0x80`, `B[3]=topology`, `B[4]=flags`, `B[5]=mouse_proto`, `B[6]=kb_proto`, `B[7]=configured`。`topology`：`0` Dual、`1` BootOnly、`2` AbsOnly；`flags`：`bit0` Boot 模式只发 3 字节，`bit1` 写入 DataFlash。
 
 板级引脚：WS2812B 数据 `PA13`；USB 切换 `PB4`（电源）、`PB7`（选择）、`PA12`（使能）；UART1 调试波特率 `115200`。
 
@@ -104,4 +120,6 @@ cargo check -p kvm-core -p kvm-ui --target wasm32-unknown-unknown
 - 客户端目前仅支持 Windows（HID 与 Media Foundation 采集）。
 - 采集卡需被系统识别为标准 UVC 设备；可用的分辨率与帧率取决于采集卡。
 - 文本输入按 US-QWERTY 布局发送，不受支持的字符会在发送前提示。
-- 当前版本：`1.0.0`。
+- Windows 按 `VID + PID + bcdDevice` 缓存复合设备布局；固件会随受控侧拓扑递增 `bcdDevice`（Dual `0x0200` / BootOnly `0x0201` / AbsOnly `0x0202`），无需手动删除设备。
+- 相对鼠标依赖本方案的新固件；客户端连续三次查询不到鼠标配置时会自动降级为绝对模式并提示升级固件。
+- 当前版本：`1.1.0`。

@@ -19,6 +19,14 @@ pub mod command {
     /// WS2812B pixel colour; the client never exposes it.
     pub const RGB: u8 = 5;
     pub const USB_SWITCH: u8 = 6;
+    pub const MOUSE_REL: u8 = 7;
+    pub const MOUSE_CONFIG: u8 = 8;
+}
+
+pub mod mouse_config {
+    pub const QUERY: u8 = 0x00;
+    pub const SET: u8 = 0x01;
+    pub const STATUS: u8 = 0x80;
 }
 
 pub mod modifier {
@@ -37,8 +45,14 @@ pub mod button {
     pub const LEFT: u8 = 0x01;
     pub const RIGHT: u8 = 0x02;
     pub const MIDDLE: u8 = 0x04;
-    pub const SUPPORTED: u8 = LEFT | RIGHT | MIDDLE;
+    pub const BACK: u8 = 0x08;
+    pub const FORWARD: u8 = 0x10;
+    pub const SUPPORTED: u8 = LEFT | RIGHT | MIDDLE | BACK | FORWARD;
 }
+
+/// HID relative minimum; -128 is the null value.
+pub const RELATIVE_MIN: i16 = -127;
+pub const RELATIVE_MAX: i16 = 127;
 
 /// A normalised 10-byte command payload with no platform-specific prefix.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,6 +86,10 @@ impl Payload {
     pub fn is_mouse_move(&self) -> bool {
         self.0[0] == command::MOUSE && self.0[2] == 0 && self.0[7] == 0
     }
+
+    pub fn is_relative_mouse_move(&self) -> bool {
+        self.0[0] == command::MOUSE_REL && self.0[2] == 0 && self.0[5] == 0 && self.0[6] == 0
+    }
 }
 
 impl core::fmt::Debug for Payload {
@@ -96,6 +114,157 @@ impl core::fmt::Display for Payload {
             write!(f, "{byte:02X}")?;
         }
         Ok(())
+    }
+}
+
+/// USB2 interface layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseTopology {
+    Dual,
+    BootOnly,
+    AbsOnly,
+}
+
+impl MouseTopology {
+    pub const ALL: [Self; 3] = [Self::Dual, Self::BootOnly, Self::AbsOnly];
+
+    pub const fn as_byte(self) -> u8 {
+        match self {
+            Self::Dual => 0,
+            Self::BootOnly => 1,
+            Self::AbsOnly => 2,
+        }
+    }
+
+    pub const fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Dual),
+            1 => Some(Self::BootOnly),
+            2 => Some(Self::AbsOnly),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dual => "Dual (relative + absolute)",
+            Self::BootOnly => "Boot mouse only",
+            Self::AbsOnly => "Absolute mouse only",
+        }
+    }
+}
+
+/// Protocol selected by `SET_PROTOCOL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HidProtocol {
+    Boot,
+    Report,
+}
+
+impl HidProtocol {
+    pub const fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Boot),
+            1 => Some(Self::Report),
+            _ => None,
+        }
+    }
+
+    pub const fn as_byte(self) -> u8 {
+        match self {
+            Self::Boot => 0,
+            Self::Report => 1,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Boot => "Boot",
+            Self::Report => "Report",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MouseConfigFlags {
+    raw: u8,
+}
+
+impl MouseConfigFlags {
+    pub const STRICT_3BYTE: u8 = 1 << 0;
+    pub const PERSIST: u8 = 1 << 1;
+
+    pub const fn from_raw(raw: u8) -> Self {
+        Self { raw }
+    }
+
+    pub const fn raw(self) -> u8 {
+        self.raw
+    }
+
+    pub const fn strict_3byte(self) -> bool {
+        self.raw & Self::STRICT_3BYTE != 0
+    }
+
+    pub const fn persisted(self) -> bool {
+        self.raw & Self::PERSIST != 0
+    }
+
+    pub const fn with_strict_3byte(self, enabled: bool) -> Self {
+        let raw = if enabled {
+            self.raw | Self::STRICT_3BYTE
+        } else {
+            self.raw & !Self::STRICT_3BYTE
+        };
+        Self { raw }
+    }
+
+    pub const fn with_persist(self, enabled: bool) -> Self {
+        let raw = if enabled {
+            self.raw | Self::PERSIST
+        } else {
+            self.raw & !Self::PERSIST
+        };
+        Self { raw }
+    }
+
+    pub const fn for_set(strict_3byte: bool, persist: bool) -> Self {
+        let mut raw = 0;
+        if strict_3byte {
+            raw |= Self::STRICT_3BYTE;
+        }
+        if persist {
+            raw |= Self::PERSIST;
+        }
+        Self { raw }
+    }
+}
+
+/// `CMD_MOUSE_CFG` reply: controlled topology and protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MouseConfigStatus {
+    pub topology: MouseTopology,
+    pub flags: MouseConfigFlags,
+    pub mouse_protocol: HidProtocol,
+    pub keyboard_protocol: HidProtocol,
+    pub configured: bool,
+}
+
+impl MouseConfigStatus {
+    pub const fn relative_active(self) -> bool {
+        match self.topology {
+            MouseTopology::AbsOnly => false,
+            MouseTopology::BootOnly => true,
+            MouseTopology::Dual => matches!(self.mouse_protocol, HidProtocol::Boot),
+        }
+    }
+
+    pub const fn supports_relative(self) -> bool {
+        !matches!(self.topology, MouseTopology::AbsOnly)
+    }
+
+    pub const fn supports_absolute(self) -> bool {
+        !matches!(self.topology, MouseTopology::BootOnly)
     }
 }
 
@@ -187,6 +356,7 @@ impl UsbSwitchStatus {
 pub enum Reply {
     LedState(LedState),
     UsbSwitch(UsbSwitchStatus),
+    MouseConfig(MouseConfigStatus),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -233,6 +403,38 @@ pub fn neutral_mouse(x: u16, y: u16) -> Payload {
     mouse_report(0, x, y, 0)
 }
 
+pub fn relative_mouse_report(buttons: u8, dx: i8, dy: i8, wheel: i8) -> Payload {
+    let mut bytes = [0u8; PAYLOAD_LEN];
+    bytes[0] = command::MOUSE_REL;
+    bytes[2] = buttons & button::SUPPORTED;
+    bytes[3] = dx as u8;
+    bytes[4] = dy as u8;
+    bytes[5] = wheel as u8;
+    Payload(bytes)
+}
+
+pub const fn neutral_relative_mouse() -> Payload {
+    let mut bytes = [0u8; PAYLOAD_LEN];
+    bytes[0] = command::MOUSE_REL;
+    Payload(bytes)
+}
+
+pub const fn query_mouse_config() -> Payload {
+    let mut bytes = [0u8; PAYLOAD_LEN];
+    bytes[0] = command::MOUSE_CONFIG;
+    bytes[2] = mouse_config::QUERY;
+    Payload(bytes)
+}
+
+pub fn set_mouse_config(topology: MouseTopology, flags: MouseConfigFlags) -> Payload {
+    let mut bytes = [0u8; PAYLOAD_LEN];
+    bytes[0] = command::MOUSE_CONFIG;
+    bytes[2] = mouse_config::SET;
+    bytes[3] = topology.as_byte();
+    bytes[4] = flags.raw();
+    Payload(bytes)
+}
+
 pub const fn query_led_state() -> Payload {
     let mut bytes = [0u8; PAYLOAD_LEN];
     bytes[0] = command::LED_STATE;
@@ -260,7 +462,7 @@ pub const fn query_usb_switch() -> Payload {
 }
 
 pub const fn is_known_command(byte: u8) -> bool {
-    matches!(byte, 1..=6)
+    matches!(byte, 1..=8)
 }
 
 /// Accepts a bare 10-byte report or a leading zero report id; only the latter is stripped.
@@ -310,6 +512,36 @@ pub fn parse_payload(payload: &[u8; PAYLOAD_LEN]) -> Result<Reply, ReplyError> {
                 supported: payload[6] != 0,
             }))
         }
+        command::MOUSE_CONFIG => {
+            if payload[2] != mouse_config::STATUS {
+                return Err(ReplyError::UnexpectedField {
+                    command: command::MOUSE_CONFIG,
+                    field: payload[2],
+                });
+            }
+            let topology =
+                MouseTopology::from_byte(payload[3]).ok_or(ReplyError::UnexpectedField {
+                    command: command::MOUSE_CONFIG,
+                    field: payload[3],
+                })?;
+            let mouse_protocol =
+                HidProtocol::from_byte(payload[5]).ok_or(ReplyError::UnexpectedField {
+                    command: command::MOUSE_CONFIG,
+                    field: payload[5],
+                })?;
+            let keyboard_protocol =
+                HidProtocol::from_byte(payload[6]).ok_or(ReplyError::UnexpectedField {
+                    command: command::MOUSE_CONFIG,
+                    field: payload[6],
+                })?;
+            Ok(Reply::MouseConfig(MouseConfigStatus {
+                topology,
+                flags: MouseConfigFlags::from_raw(payload[4]),
+                mouse_protocol,
+                keyboard_protocol,
+                configured: payload[7] != 0,
+            }))
+        }
         other => Err(ReplyError::UnknownCommand(other)),
     }
 }
@@ -318,13 +550,16 @@ pub fn parse_payload(payload: &[u8; PAYLOAD_LEN]) -> Result<Reply, ReplyError> {
 pub enum ReplyKind {
     LedState,
     UsbSwitchStatus,
+    MouseConfig,
 }
 
 impl ReplyKind {
     pub const fn matches(self, reply: &Reply) -> bool {
         matches!(
             (self, reply),
-            (Self::LedState, Reply::LedState(_)) | (Self::UsbSwitchStatus, Reply::UsbSwitch(_))
+            (Self::LedState, Reply::LedState(_))
+                | (Self::UsbSwitchStatus, Reply::UsbSwitch(_))
+                | (Self::MouseConfig, Reply::MouseConfig(_))
         )
     }
 
@@ -332,6 +567,7 @@ impl ReplyKind {
         match self {
             Self::LedState => "keyboard LED state",
             Self::UsbSwitchStatus => "USB switch status",
+            Self::MouseConfig => "mouse configuration",
         }
     }
 }
@@ -394,6 +630,118 @@ mod tests {
         assert!(!mouse_report(button::LEFT, 10, 20, 0).is_mouse_move());
         assert!(!mouse_report(0, 10, 20, -1).is_mouse_move());
         assert!(!neutral_keyboard().is_mouse_move());
+    }
+
+    #[test]
+    fn relative_mouse_report_layout_matches_the_firmware() {
+        let payload = relative_mouse_report(button::LEFT | button::BACK, -1, 1, -2);
+        assert_eq!(
+            payload.as_bytes(),
+            &[7, 0, 0x09, 0xFF, 0x01, 0xFE, 0, 0, 0, 0]
+        );
+        assert_eq!(payload.command(), command::MOUSE_REL);
+    }
+
+    #[test]
+    fn neutral_relative_mouse_releases_buttons_without_motion() {
+        assert_eq!(
+            neutral_relative_mouse().as_bytes(),
+            &[7, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn only_plain_relative_movements_are_mergeable() {
+        assert!(relative_mouse_report(0, 5, -5, 0).is_relative_mouse_move());
+        assert!(!relative_mouse_report(button::LEFT, 5, 0, 0).is_relative_mouse_move());
+        assert!(!relative_mouse_report(0, 0, 0, 1).is_relative_mouse_move());
+        assert!(!mouse_report(0, 1, 2, 0).is_relative_mouse_move());
+        assert!(!neutral_relative_mouse().is_mouse_move());
+    }
+
+    #[test]
+    fn back_and_forward_buttons_survive_the_supported_mask() {
+        assert_eq!(button::SUPPORTED, 0x1F);
+        let payload = mouse_report(button::BACK | button::FORWARD, 0, 0, 0);
+        assert_eq!(payload.byte(2), 0x18);
+    }
+
+    #[test]
+    fn mouse_config_encodes_query_and_set_frames() {
+        assert_eq!(
+            query_mouse_config().as_bytes(),
+            &[8, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        let flags = MouseConfigFlags::for_set(true, true);
+        assert_eq!(
+            set_mouse_config(MouseTopology::BootOnly, flags).as_bytes(),
+            &[8, 0, 1, 1, 3, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn mouse_config_status_parses_topology_and_protocol() {
+        // 8 0 0x80 topology flags mouse_proto kb_proto configured ...
+        let raw = [8u8, 0, 0x80, 0, 1, 0, 1, 1, 0, 0];
+        match parse_reply(&raw) {
+            Ok(Reply::MouseConfig(status)) => {
+                assert_eq!(status.topology, MouseTopology::Dual);
+                assert!(status.flags.strict_3byte());
+                assert_eq!(status.mouse_protocol, HidProtocol::Boot);
+                assert_eq!(status.keyboard_protocol, HidProtocol::Report);
+                assert!(status.configured);
+                assert!(status.relative_active());
+                assert!(status.supports_relative());
+                assert!(status.supports_absolute());
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mouse_config_topology_alone_can_force_relative() {
+        let boot_only = MouseConfigStatus {
+            topology: MouseTopology::BootOnly,
+            flags: MouseConfigFlags::default(),
+            mouse_protocol: HidProtocol::Report,
+            keyboard_protocol: HidProtocol::Report,
+            configured: true,
+        };
+        assert!(boot_only.relative_active());
+        assert!(boot_only.supports_relative());
+        assert!(!boot_only.supports_absolute());
+
+        let abs_only = MouseConfigStatus {
+            topology: MouseTopology::AbsOnly,
+            ..boot_only
+        };
+        assert!(!abs_only.relative_active());
+        assert!(!abs_only.supports_relative());
+        assert!(abs_only.supports_absolute());
+    }
+
+    #[test]
+    fn mouse_config_reply_with_an_unknown_topology_is_rejected() {
+        let raw = [8u8, 0, 0x80, 3, 0, 1, 1, 0, 0, 0];
+        assert!(matches!(
+            parse_reply(&raw),
+            Err(ReplyError::UnexpectedField {
+                command: 8,
+                field: 3
+            })
+        ));
+    }
+
+    #[test]
+    fn mouse_config_reply_with_a_wrong_marker_is_rejected() {
+        let raw = [8u8, 0, 1, 0, 0, 1, 1, 0, 0, 0];
+        assert!(matches!(
+            parse_reply(&raw),
+            Err(ReplyError::UnexpectedField {
+                command: 8,
+                field: 1
+            })
+        ));
     }
 
     #[test]

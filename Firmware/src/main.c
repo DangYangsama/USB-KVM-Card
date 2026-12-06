@@ -1,5 +1,6 @@
 #include "CH58x_common.h"
 #include "board.h"
+#include "kvm.h"
 #include "usb_device.h"
 
 int main(void)
@@ -10,6 +11,7 @@ int main(void)
 
     kvm_usb_init();
     for (;;) {
+        kvm_poll();
         mDelayuS(1000);
     }
 }

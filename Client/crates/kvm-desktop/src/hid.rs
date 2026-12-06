@@ -82,15 +82,39 @@ impl HidSender {
         if state.closed {
             return Err(TrySendError::Disconnected(command));
         }
-        // Keep only the newest absolute move; a click carries its position, so nothing is lost.
-        if let HidCommand::Send(payload) = &command {
+        if let Some(payload) = match &command {
+            HidCommand::Send(payload) => Some(*payload),
+            _ => None,
+        } {
+            // A newer absolute position replaces the queued one; clicks carry their own.
             if payload.is_mouse_move() {
                 if let Some(HidCommand::Send(previous)) = state.pending.back_mut() {
                     if previous.is_mouse_move() {
-                        *previous = *payload;
+                        *previous = payload;
                         self.inner.ready.notify_one();
                         return Ok(());
                     }
+                }
+            }
+            // Relative motion is cumulative: merge by saturating and queue the overflow.
+            if payload.is_relative_mouse_move() {
+                let mut merged = false;
+                let mut remainder = None;
+                if let Some(HidCommand::Send(previous)) = state.pending.back_mut() {
+                    if previous.is_relative_mouse_move() {
+                        remainder = merge_relative_move(previous, payload);
+                        merged = true;
+                    }
+                }
+                if merged {
+                    if let Some(remainder) = remainder {
+                        if state.pending.len() >= QUEUE_DEPTH {
+                            return Err(TrySendError::Full(command));
+                        }
+                        state.pending.push_back(HidCommand::Send(remainder));
+                    }
+                    self.inner.ready.notify_one();
+                    return Ok(());
                 }
             }
         }
@@ -109,9 +133,17 @@ impl HidSender {
         if state.closed {
             return;
         }
-        state.pending.retain(
-            |command| !matches!(command, HidCommand::Send(payload) if payload.is_mouse_move()),
-        );
+        state.pending.retain(|command| {
+            !matches!(
+                command,
+                HidCommand::Send(payload)
+                    if payload.is_mouse_move() || payload.is_relative_mouse_move()
+            )
+        });
+        // Release both mouse interfaces so no button sticks after a mode switch.
+        state
+            .pending
+            .push_front(HidCommand::Send(protocol::neutral_relative_mouse()));
         state
             .pending
             .push_front(HidCommand::Send(protocol::neutral_mouse(x, y)));
@@ -206,6 +238,27 @@ impl Drop for HidService {
     }
 }
 
+/// Merges relative moves, saturating at `-127..=127` and returning the remainder.
+fn merge_relative_move(previous: &mut Payload, payload: Payload) -> Option<Payload> {
+    let sum_x = previous.byte(3) as i8 as i16 + payload.byte(3) as i8 as i16;
+    let sum_y = previous.byte(4) as i8 as i16 + payload.byte(4) as i8 as i16;
+    let merged_x = sum_x.clamp(i16::from(i8::MIN + 1), i16::from(i8::MAX)) as i8;
+    let merged_y = sum_y.clamp(i16::from(i8::MIN + 1), i16::from(i8::MAX)) as i8;
+    let remainder_x = (sum_x - i16::from(merged_x)) as i8;
+    let remainder_y = (sum_y - i16::from(merged_y)) as i8;
+    *previous = protocol::relative_mouse_report(0, merged_x, merged_y, 0);
+    if remainder_x == 0 && remainder_y == 0 {
+        None
+    } else {
+        Some(protocol::relative_mouse_report(
+            0,
+            remainder_x,
+            remainder_y,
+            0,
+        ))
+    }
+}
+
 fn worker(sender: HidSender, bus: EventBus) {
     let mut device: Option<HidDevice> = None;
     let mut queries: Vec<PendingQuery> = Vec::new();
@@ -247,7 +300,9 @@ fn worker(sender: HidSender, bus: EventBus) {
                 match open_control_interface() {
                     Ok(opened) => {
                         // Ready only after the neutral report is written, proving write access.
-                        match write_payload(&opened, protocol::neutral_keyboard()) {
+                        match write_payload(&opened, protocol::neutral_keyboard()).and_then(|()| {
+                            write_payload(&opened, protocol::neutral_relative_mouse())
+                        }) {
                             Ok(()) => {
                                 device = Some(opened);
                                 log::info!("control interface opened");
@@ -353,6 +408,7 @@ fn worker(sender: HidSender, bus: EventBus) {
     // Release anything the target may still hold before dropping the handle.
     if let Some(open) = device.as_ref() {
         let _ = write_payload(open, protocol::neutral_keyboard());
+        let _ = write_payload(open, protocol::neutral_relative_mouse());
     }
 }
 
@@ -429,7 +485,9 @@ fn run_periodic(
     }
     if let Some(result) = attempt {
         match result {
-            Ok(opened) => match write_payload(&opened, protocol::neutral_keyboard()) {
+            Ok(opened) => match write_payload(&opened, protocol::neutral_keyboard())
+                .and_then(|()| write_payload(&opened, protocol::neutral_relative_mouse()))
+            {
                 Ok(()) => {
                     log::info!("control interface reopened after the MCU reset");
                     *device = Some(opened);
@@ -588,6 +646,10 @@ mod tests {
         protocol::neutral_mouse(x, y)
     }
 
+    fn rel(dx: i8, dy: i8) -> Payload {
+        protocol::relative_mouse_report(0, dx, dy, 0)
+    }
+
     #[test]
     fn adjacent_pointer_moves_are_merged_in_place() {
         let queue = queue();
@@ -603,6 +665,53 @@ mod tests {
             HidCommand::Send(payload) => assert_eq!(*payload, move_report(30, 40)),
             _ => panic!("unexpected command"),
         }
+    }
+
+    #[test]
+    fn adjacent_relative_moves_are_summed_not_replaced() {
+        let queue = queue();
+        queue.try_send(HidCommand::Send(rel(10, -4))).unwrap();
+        queue.try_send(HidCommand::Send(rel(7, 3))).unwrap();
+        let state = queue.lock();
+        assert_eq!(state.pending.len(), 1);
+        match state.pending.front().expect("one command") {
+            HidCommand::Send(payload) => assert_eq!(*payload, rel(17, -1)),
+            _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn a_relative_merge_that_saturates_queues_the_remainder() {
+        let queue = queue();
+        queue.try_send(HidCommand::Send(rel(100, 0))).unwrap();
+        queue.try_send(HidCommand::Send(rel(100, 0))).unwrap();
+        let state = queue.lock();
+        assert_eq!(state.pending.len(), 2, "the overflow must not be dropped");
+        let mut commands = state.pending.iter();
+        match commands.next().expect("first packet") {
+            HidCommand::Send(payload) => assert_eq!(*payload, rel(127, 0)),
+            _ => panic!("unexpected command"),
+        }
+        match commands.next().expect("remainder packet") {
+            HidCommand::Send(payload) => assert_eq!(*payload, rel(73, 0)),
+            _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn a_relative_click_is_never_merged_into_a_move() {
+        let queue = queue();
+        queue.try_send(HidCommand::Send(rel(10, 0))).unwrap();
+        queue
+            .try_send(HidCommand::Send(protocol::relative_mouse_report(
+                protocol::button::LEFT,
+                0,
+                0,
+                0,
+            )))
+            .unwrap();
+        queue.try_send(HidCommand::Send(rel(10, 0))).unwrap();
+        assert_eq!(queue.lock().pending.len(), 3);
     }
 
     #[test]
@@ -661,6 +770,12 @@ mod tests {
                 assert_eq!(*payload, protocol::neutral_mouse(100, 200))
             }
             _ => panic!("the mouse release is not second"),
+        }
+        match commands.next().expect("relative mouse release") {
+            HidCommand::Send(payload) => {
+                assert_eq!(*payload, protocol::neutral_relative_mouse())
+            }
+            _ => panic!("the relative mouse release is not third"),
         }
     }
 
@@ -785,6 +900,16 @@ mod tests {
         service
             .try_send(HidCommand::Send(protocol::mouse_report(0, 1200, 2200, 127)))
             .expect("queue wheel");
+        for (dx, dy) in [(10i8, -4i8), (-3, 2)] {
+            service
+                .try_send(HidCommand::Send(protocol::relative_mouse_report(
+                    0, dx, dy, 0,
+                )))
+                .expect("queue relative move");
+        }
+        service
+            .try_send(HidCommand::Send(protocol::neutral_relative_mouse()))
+            .expect("queue relative release");
         std::thread::sleep(Duration::from_millis(150));
         assert_no_failure(&bus);
 

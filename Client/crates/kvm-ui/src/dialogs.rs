@@ -2,14 +2,17 @@
 
 use egui::{Context, CornerRadius, FontId, RichText, Stroke, Ui, Vec2};
 use kvm_core::config::{
-    Config, MigrationReport, ReleaseKey, ThemePref, VideoFormatPref, VideoPrefs, MAX_PRESETS,
-    PANEL_WIDTH_MAX, PANEL_WIDTH_MIN,
+    Config, MigrationReport, MouseModePref, ReleaseKey, ThemePref, VideoFormatPref, VideoPrefs,
+    MAX_PRESETS, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN, RELATIVE_SENSITIVITY_MAX,
+    RELATIVE_SENSITIVITY_MIN,
 };
 use kvm_core::plan::{PlanPlayer, SendPlan, MAX_TEXT_CHARS, SLOW_TEXT_KEY_GAP, SLOW_TEXT_KEY_HOLD};
 use kvm_core::protocol::modifier;
 use kvm_core::shortcut::{Chord, Preset, MAX_CHORD_KEYS};
 use kvm_core::text::{self, UnsupportedChar};
-use kvm_core::{geometry::DisplayMode, PhysicalKey, UsbSwitchMode};
+use kvm_core::{
+    geometry::DisplayMode, MouseConfigFlags, MouseTopology, PhysicalKey, UsbSwitchMode,
+};
 
 use crate::app::KvmApp;
 use crate::commands::PlatformCommand;
@@ -79,6 +82,10 @@ impl Dialog {
 pub struct SettingsState {
     pub draft: Config,
     pub capturing: Option<usize>,
+    pub topology: MouseTopology,
+    pub strict_boot_3byte: bool,
+    pub persist_topology: bool,
+    topology_synced: bool,
 }
 
 impl SettingsState {
@@ -86,6 +93,10 @@ impl SettingsState {
         Self {
             draft: config.clone(),
             capturing: None,
+            topology: MouseTopology::Dual,
+            strict_boot_3byte: false,
+            persist_topology: false,
+            topology_synced: false,
         }
     }
 }
@@ -248,6 +259,13 @@ impl KvmApp {
         let modes_pending = self.video_modes_pending;
         let running = self.video_info.clone();
         let measured_fps = self.frame.fps;
+        if !state.topology_synced {
+            if let Some(status) = self.mouse_status {
+                state.topology = status.topology;
+                state.strict_boot_3byte = status.flags.strict_3byte();
+            }
+            state.topology_synced = true;
+        }
         // Filled while drawing; the scan is dispatched after the dialog, so no list borrow lives.
         let mut scan_device: Option<VideoDevice> = None;
         egui::ScrollArea::vertical()
@@ -500,6 +518,127 @@ impl KvmApp {
                             &mut state.draft.control.ignore_auto_repeat,
                             RichText::new("Ignore OS auto repeat").color(palette.text_muted),
                         );
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Mouse mode").color(palette.text_muted));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    for pref in MouseModePref::ALL.into_iter().rev() {
+                                        if ui
+                                            .selectable_label(
+                                                state.draft.control.mouse_mode == pref,
+                                                pref.label(),
+                                            )
+                                            .clicked()
+                                        {
+                                            state.draft.control.mouse_mode = pref;
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Relative sensitivity").color(palette.text_muted),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Slider::new(
+                                            &mut state.draft.control.relative_sensitivity,
+                                            RELATIVE_SENSITIVITY_MIN..=RELATIVE_SENSITIVITY_MAX,
+                                        )
+                                        .suffix("×")
+                                        .fixed_decimals(2),
+                                    );
+                                },
+                            );
+                        });
+                        ui.label(
+                            RichText::new(
+                                "Auto uses absolute coordinates on the desktop and switches to \
+                                 a locked relative pointer when the target enters BIOS/UEFI Boot \
+                                 protocol. Relative mode also works without video.",
+                            )
+                            .font(egui::FontId::proportional(10.5))
+                            .color(palette.text_dim),
+                        );
+                        ui.add_space(6.0);
+                        widgets::hairline(ui, &palette);
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Controlled USB topology").color(palette.text_muted),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    egui::ComboBox::from_id_salt("mouse-topology")
+                                        .selected_text(state.topology.label())
+                                        .width(210.0)
+                                        .show_ui(ui, |ui| {
+                                            for topology in MouseTopology::ALL {
+                                                if ui
+                                                    .selectable_label(
+                                                        state.topology == topology,
+                                                        topology.label(),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    state.topology = topology;
+                                                }
+                                            }
+                                        });
+                                },
+                            );
+                        });
+                        ui.checkbox(
+                            &mut state.strict_boot_3byte,
+                            RichText::new(
+                                "Boot mode sends exactly 3 bytes (legacy BIOS workaround)",
+                            )
+                            .color(palette.text_muted),
+                        );
+                        ui.checkbox(
+                            &mut state.persist_topology,
+                            RichText::new("Remember the topology on the card")
+                                .color(palette.text_muted),
+                        );
+                        ui.horizontal(|ui| {
+                            let current = self.mouse_status.map(|status| status.topology);
+                            let strict_differs = self.mouse_status.is_none_or(|status| {
+                                status.flags.strict_3byte() != state.strict_boot_3byte
+                            });
+                            let needs_apply = current != Some(state.topology) || strict_differs;
+                            let detail = if self.mouse_topology_busy {
+                                "re-enumerating the controlled USB…".to_string()
+                            } else if let Some(status) = self.mouse_status {
+                                format!(
+                                    "Current: {} · target mouse {}",
+                                    status.topology.label(),
+                                    status.mouse_protocol.label()
+                                )
+                            } else {
+                                "Current topology is unknown".to_string()
+                            };
+                            ui.label(
+                                RichText::new(detail)
+                                    .font(egui::FontId::proportional(10.5))
+                                    .color(palette.text_dim),
+                            );
+                            if needs_apply
+                                && widgets::secondary_button(ui, &self.theme, "Apply topology")
+                                    .clicked()
+                            {
+                                let flags = MouseConfigFlags::for_set(
+                                    state.strict_boot_3byte,
+                                    state.persist_topology,
+                                );
+                                self.apply_mouse_topology(state.topology, flags);
+                            }
+                        });
                         ui.label(
                             RichText::new(
                                 "Every key here is observed as a physical key, including the \

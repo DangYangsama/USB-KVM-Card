@@ -9,5 +9,6 @@ repository.workspace = true
 
 [dependencies]
 kvm-core = { workspace = true }
-egui = { workspace = true }
+# `default_fonts` keeps `theme::default_fonts()` non-empty when this crate is tested alone.
+egui = { workspace = true, features = ["default_fonts"] }
 log = { workspace = true }

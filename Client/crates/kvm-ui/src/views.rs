@@ -4,6 +4,7 @@ use egui::{
     Align2, Color32, Context, CornerRadius, CursorIcon, FontId, Margin, Pos2, Rect, RichText,
     Sense, Stroke, StrokeKind, Vec2,
 };
+use kvm_core::config::MouseModePref;
 use kvm_core::geometry;
 use kvm_core::UsbSwitchMode;
 
@@ -347,35 +348,111 @@ impl KvmApp {
                 );
             });
             ui.add_space(2.0);
-            let hint = match self.control {
-                ControlPhase::Live => self
-                    .config
-                    .control
-                    .release_key
-                    .physical_key()
-                    .map(|key| format!("Press {} to release the mouse", key.label()))
-                    .unwrap_or_else(|| "Use the stop button to release".to_string()),
-                ControlPhase::Off => "Start control to forward keyboard and mouse".to_string(),
-                ControlPhase::Paused(PauseReason::Task) => {
-                    "An input task owns the keyboard".to_string()
+            let hint = if self.control.is_live() {
+                if self.relative_pointer() {
+                    self.config
+                        .control
+                        .release_key
+                        .physical_key()
+                        .map(|key| {
+                            format!(
+                                "Relative pointer, cursor locked · press {} to release",
+                                key.label()
+                            )
+                        })
+                        .unwrap_or_else(|| "Relative pointer, cursor locked".to_string())
+                } else {
+                    self.config
+                        .control
+                        .release_key
+                        .physical_key()
+                        .map(|key| format!("Press {} to release the mouse", key.label()))
+                        .unwrap_or_else(|| "Use the stop button to release".to_string())
                 }
-                ControlPhase::Paused(PauseReason::LocalInput) => {
-                    "A dialog is taking local input".to_string()
-                }
-                ControlPhase::Paused(PauseReason::FocusLost) => {
-                    "Bring this window to the front".to_string()
-                }
-                ControlPhase::Paused(PauseReason::NoVideo) => {
-                    "Connect a video device first".to_string()
-                }
-                ControlPhase::Paused(PauseReason::DeviceError) => {
-                    "Keyboard/mouse device is not ready".to_string()
+            } else {
+                match self.control {
+                    ControlPhase::Live => "Controlling".to_string(),
+                    ControlPhase::Off => "Start control to forward keyboard and mouse".to_string(),
+                    ControlPhase::Paused(PauseReason::Task) => {
+                        "An input task owns the keyboard".to_string()
+                    }
+                    ControlPhase::Paused(PauseReason::LocalInput) => {
+                        "A dialog is taking local input".to_string()
+                    }
+                    ControlPhase::Paused(PauseReason::FocusLost) => {
+                        "Bring this window to the front".to_string()
+                    }
+                    ControlPhase::Paused(PauseReason::NoVideo) => {
+                        "Connect a video device first".to_string()
+                    }
+                    ControlPhase::Paused(PauseReason::DeviceError) => {
+                        "Keyboard/mouse device is not ready".to_string()
+                    }
                 }
             };
             ui.label(
                 RichText::new(hint)
                     .font(FontId::proportional(11.5))
                     .color(palette.text_muted),
+            );
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Mouse").color(palette.text_muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("panel-mouse-mode")
+                        .selected_text(self.config.control.mouse_mode.label())
+                        .width(112.0)
+                        .show_ui(ui, |ui| {
+                            for pref in MouseModePref::ALL {
+                                let response = ui
+                                    .selectable_label(
+                                        self.config.control.mouse_mode == pref,
+                                        pref.label(),
+                                    )
+                                    .on_hover_text(match pref {
+                                        MouseModePref::Auto => {
+                                            "Absolute on the desktop, relative in BIOS/UEFI"
+                                        }
+                                        MouseModePref::Absolute => {
+                                            "Report-protocol absolute pointer"
+                                        }
+                                        MouseModePref::Relative => {
+                                            "Boot/Report relative pointer with a locked cursor"
+                                        }
+                                    });
+                                if response.clicked() {
+                                    self.set_mouse_mode_pref(pref);
+                                }
+                            }
+                        });
+                });
+            });
+            let detail = if self.mouse_topology_busy {
+                "switching the controlled USB topology…".to_string()
+            } else if self.mouse_config_unsupported {
+                "absolute only · this firmware has no relative mode".to_string()
+            } else if let Some(status) = self.mouse_status {
+                format!(
+                    "{} · target {} protocol · {}",
+                    self.effective_mouse_mode().label(),
+                    status.mouse_protocol.label(),
+                    if status.configured {
+                        "target USB ready"
+                    } else {
+                        "target USB not configured"
+                    }
+                )
+            } else {
+                format!(
+                    "{} · firmware state unknown",
+                    self.effective_mouse_mode().label()
+                )
+            };
+            ui.label(
+                RichText::new(detail)
+                    .font(FontId::proportional(10.5))
+                    .color(palette.text_dim),
             );
 
             if self.task.running {
@@ -401,7 +478,7 @@ impl KvmApp {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let can_start = self.hid_state.is_ready()
-                    && self.video_state.is_ready()
+                    && (self.video_state.is_ready() || self.relative_pointer())
                     && !self.control.is_live();
                 let start = action_button(ui, &theme, "Start control", can_start, true);
                 if start.clicked() {
@@ -791,6 +868,30 @@ impl KvmApp {
                     let hid_tone = Tone::for_link(&self.hid_state);
                     widgets::status_pill(ui, &palette, "Keyboard", hid_tone)
                         .on_hover_text(self.hid_state.label());
+                    ui.add_space(6.0);
+                    let mouse_tone = if self.mouse_status.is_some() {
+                        Tone::Accent
+                    } else {
+                        Tone::Neutral
+                    };
+                    let mouse_label = format!("Mouse {}", self.effective_mouse_mode().label());
+                    widgets::status_pill(ui, &palette, &mouse_label, mouse_tone).on_hover_text(
+                        self.mouse_status
+                            .map(|status| {
+                                format!(
+                                    "{} · {} · mouse {}, keyboard {}",
+                                    status.topology.label(),
+                                    if status.configured {
+                                        "configured"
+                                    } else {
+                                        "waiting for the target"
+                                    },
+                                    status.mouse_protocol.label(),
+                                    status.keyboard_protocol.label()
+                                )
+                            })
+                            .unwrap_or_else(|| "Firmware mouse state unknown".to_string()),
+                    );
                     ui.add_space(12.0);
                     vertical_divider(ui, &palette);
                     ui.add_space(10.0);

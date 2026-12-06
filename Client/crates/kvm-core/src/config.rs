@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::DisplayMode;
+use crate::mouse::MouseMode;
 #[cfg(feature = "legacy-yaml")]
 use crate::shortcut::Chord;
 use crate::shortcut::{default_presets, Preset, MAX_CHORD_KEYS};
@@ -12,6 +13,46 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const FILE_NAME: &str = "config.json";
 
 pub const MAX_PRESETS: usize = 24;
+
+pub const RELATIVE_SENSITIVITY_MIN: f32 = 0.2;
+pub const RELATIVE_SENSITIVITY_MAX: f32 = 4.0;
+pub const RELATIVE_SENSITIVITY_DEFAULT: f32 = 1.0;
+
+/// Pointer protocol preference; Auto follows the firmware.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseModePref {
+    #[default]
+    Auto,
+    Absolute,
+    Relative,
+}
+
+impl MouseModePref {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Absolute, Self::Relative];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Absolute => "Absolute",
+            Self::Relative => "Relative",
+        }
+    }
+
+    pub const fn resolve(self, firmware_relative: bool) -> MouseMode {
+        match self {
+            Self::Auto => {
+                if firmware_relative {
+                    MouseMode::Relative
+                } else {
+                    MouseMode::Absolute
+                }
+            }
+            Self::Absolute => MouseMode::Absolute,
+            Self::Relative => MouseMode::Relative,
+        }
+    }
+}
 
 /// Slider, panel and `validate` share this range; divergent limits overwrote the applied width.
 pub const PANEL_WIDTH_MIN: f32 = 240.0;
@@ -146,6 +187,8 @@ pub struct ControlPrefs {
     pub release_on_focus_loss: bool,
     /// Ignore OS auto repeat so the target keeps its own repeat rate.
     pub ignore_auto_repeat: bool,
+    pub mouse_mode: MouseModePref,
+    pub relative_sensitivity: f32,
 }
 
 impl Default for ControlPrefs {
@@ -155,6 +198,8 @@ impl Default for ControlPrefs {
             start_control_on_connect: true,
             release_on_focus_loss: true,
             ignore_auto_repeat: true,
+            mouse_mode: MouseModePref::Auto,
+            relative_sensitivity: RELATIVE_SENSITIVITY_DEFAULT,
         }
     }
 }
@@ -237,6 +282,14 @@ impl Config {
         if !(PANEL_WIDTH_MIN..=PANEL_WIDTH_MAX).contains(&self.interface.panel_width) {
             return Err(ConfigError::Invalid(format!(
                 "panel width must be between {PANEL_WIDTH_MIN:.0} and {PANEL_WIDTH_MAX:.0} points"
+            )));
+        }
+        if !(RELATIVE_SENSITIVITY_MIN..=RELATIVE_SENSITIVITY_MAX)
+            .contains(&self.control.relative_sensitivity)
+        {
+            return Err(ConfigError::Invalid(format!(
+                "relative sensitivity must be between {RELATIVE_SENSITIVITY_MIN:.1} and \
+                 {RELATIVE_SENSITIVITY_MAX:.1}"
             )));
         }
         Ok(())
@@ -479,6 +532,7 @@ pub const CHORD_KEY_LIMIT: usize = MAX_CHORD_KEYS;
 mod tests {
     use super::*;
     use crate::protocol::modifier;
+    use crate::shortcut::Chord;
 
     #[cfg(feature = "legacy-yaml")]
     const LEGACY: &str = r#"
@@ -510,6 +564,59 @@ shortcut_key:
         assert_eq!(config.schema_version, SCHEMA_VERSION);
         assert_eq!(config.presets.len(), 10);
         assert_eq!(config.video.width, 1920);
+        assert_eq!(config.control.mouse_mode, MouseModePref::Auto);
+        assert_eq!(
+            config.control.relative_sensitivity,
+            RELATIVE_SENSITIVITY_DEFAULT
+        );
+    }
+
+    #[test]
+    fn mouse_preferences_survive_a_json_round_trip() {
+        let mut config = Config::default();
+        config.control.mouse_mode = MouseModePref::Relative;
+        config.control.relative_sensitivity = 1.6;
+        let text = config.to_json().expect("serialise");
+        assert!(text.contains("\"mouse_mode\": \"relative\""));
+        let parsed = Config::from_json(&text).expect("parse");
+        assert_eq!(parsed.control.mouse_mode, MouseModePref::Relative);
+        assert!((parsed.control.relative_sensitivity - 1.6).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn an_old_control_section_gets_the_new_mouse_defaults() {
+        let text = r#"{"schema_version":1,"control":{"release_key":"escape"}}"#;
+        let parsed = Config::from_json(text).expect("parse");
+        assert_eq!(parsed.control.release_key, ReleaseKey::Escape);
+        assert_eq!(parsed.control.mouse_mode, MouseModePref::Auto);
+        assert_eq!(
+            parsed.control.relative_sensitivity,
+            RELATIVE_SENSITIVITY_DEFAULT
+        );
+    }
+
+    #[test]
+    fn relative_sensitivity_is_validated() {
+        let mut config = Config::default();
+        for value in [0.0, -1.0, 4.5, f32::NAN] {
+            config.control.relative_sensitivity = value;
+            assert!(
+                matches!(config.validate(), Err(ConfigError::Invalid(_))),
+                "value {value} was accepted"
+            );
+        }
+        for value in [RELATIVE_SENSITIVITY_MIN, 1.0, RELATIVE_SENSITIVITY_MAX] {
+            config.control.relative_sensitivity = value;
+            assert!(config.validate().is_ok(), "value {value} was rejected");
+        }
+    }
+
+    #[test]
+    fn auto_mode_follows_the_firmware_protocol() {
+        assert_eq!(MouseModePref::Auto.resolve(true), MouseMode::Relative);
+        assert_eq!(MouseModePref::Auto.resolve(false), MouseMode::Absolute);
+        assert_eq!(MouseModePref::Absolute.resolve(true), MouseMode::Absolute);
+        assert_eq!(MouseModePref::Relative.resolve(false), MouseMode::Relative);
     }
 
     #[test]

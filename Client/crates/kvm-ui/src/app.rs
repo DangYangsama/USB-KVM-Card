@@ -3,11 +3,13 @@
 use std::time::Duration;
 
 use egui::{Context, FontDefinitions, TextureHandle, TextureOptions, ViewportCommand};
-use kvm_core::config::Config;
+use kvm_core::config::{Config, MouseModePref};
 use kvm_core::keyboard::KeyOutcome;
 use kvm_core::mouse::MouseButton;
+use kvm_core::protocol;
 use kvm_core::{
-    geometry, LinkState, Payload, PhysicalKey, Reply, ReplyKind, SendPlan, UsbSwitchMode,
+    geometry, LinkState, MouseConfigFlags, MouseConfigStatus, MouseMode, MouseTopology, Payload,
+    PhysicalKey, RelativeAccumulator, Reply, ReplyKind, SendPlan, UsbSwitchMode,
 };
 
 use crate::commands::{PlatformBackend, PlatformCommand, PlatformEvent, TaskOutcome, VideoFrame};
@@ -21,6 +23,13 @@ use crate::theme::{self, Theme};
 
 /// Slow enough to stay out of the way of typing; one query is a ten-byte report.
 const LED_POLL_INTERVAL: f64 = 2.0;
+/// Mouse protocol poll interval; drives Auto mode.
+const MOUSE_POLL_INTERVAL: f64 = 1.0;
+const MOUSE_RETRY_INTERVAL: f64 = 10.0;
+/// Give-up point for a topology change.
+const MOUSE_CONFIG_TIMEOUT: f64 = 4.0;
+/// Delay before re-reading the topology after USB2 re-enumerates.
+const MOUSE_CONFIG_SETTLE: f64 = 0.6;
 /// The target updates its LED cache asynchronously after the key release.
 const LED_LOCK_KEY_DELAY: f64 = 0.25;
 /// The worker confirms a USB switch 250 ms after the command; this is the give-up point.
@@ -69,6 +78,20 @@ pub struct KvmApp {
     pub(crate) keyboard: kvm_core::KeyboardState,
     mouse: kvm_core::MouseState,
     wheel: kvm_core::WheelAccumulator,
+    relative: RelativeAccumulator,
+    relative_buttons: u8,
+    pub(crate) mouse_status: Option<MouseConfigStatus>,
+    pub(crate) mouse_query_pending: bool,
+    /// Old firmware without `CMD_MOUSE_CFG`; relative mode is unavailable.
+    pub(crate) mouse_config_unsupported: bool,
+    mouse_config_failures: u8,
+    mouse_refresh_at: Option<f64>,
+    mouse_config_requested: Option<MouseTopology>,
+    mouse_config_deadline: Option<f64>,
+    pub(crate) mouse_topology_busy: bool,
+    mouse_mode_applied: Option<MouseMode>,
+    mouse_mode_changed: bool,
+    cursor_captured: bool,
     /// Modifier bits held via physical key events; wins over egui's side-agnostic snapshot.
     physical_modifiers: u8,
     pub(crate) control_enabled: bool,
@@ -126,6 +149,19 @@ impl KvmApp {
             keyboard: kvm_core::KeyboardState::new(),
             mouse: kvm_core::MouseState::new(),
             wheel: kvm_core::WheelAccumulator::new(),
+            relative: RelativeAccumulator::new(),
+            relative_buttons: 0,
+            mouse_status: None,
+            mouse_query_pending: false,
+            mouse_config_unsupported: false,
+            mouse_config_failures: 0,
+            mouse_refresh_at: None,
+            mouse_config_requested: None,
+            mouse_config_deadline: None,
+            mouse_topology_busy: false,
+            mouse_mode_applied: None,
+            mouse_mode_changed: false,
+            cursor_captured: false,
             physical_modifiers: 0,
             control_enabled: false,
             control: ControlPhase::Off,
@@ -164,9 +200,11 @@ impl KvmApp {
     pub fn shutdown(&mut self) {
         self.keyboard.release_all();
         self.mouse.release_all();
+        self.relative_buttons = 0;
         self.backend.send(PlatformCommand::SendPayloads(vec![
             kvm_core::protocol::neutral_keyboard(),
             self.mouse.release_payload(),
+            kvm_core::protocol::neutral_relative_mouse(),
         ]));
         self.backend
             .send(PlatformCommand::SaveConfig(Box::new(self.config.clone())));
@@ -203,6 +241,7 @@ impl KvmApp {
         self.drain_events(&ctx);
         self.take_frames(&ctx);
         self.fit_window_once(&ctx);
+        self.sync_mouse_mode();
         self.sync_control(&ctx);
         self.handle_input(&ctx);
         self.service_queries();
@@ -216,6 +255,8 @@ impl KvmApp {
         self.draw_video(ui);
         self.draw_dialogs(&ctx);
         self.draw_toasts(&ctx);
+        // After every widget, so clicking "Start control" captures the cursor this frame.
+        self.sync_cursor_capture(&ctx);
 
         self.after_frame(&ctx);
     }
@@ -320,11 +361,14 @@ impl KvmApp {
     pub(crate) fn row_release_all(&mut self) {
         self.keyboard.release_all();
         self.mouse.release_all();
+        self.relative_buttons = 0;
+        self.relative.reset();
         self.wheel.reset();
         self.physical_modifiers = 0;
         self.send_payloads(vec![
             kvm_core::protocol::neutral_keyboard(),
             self.mouse.release_payload(),
+            kvm_core::protocol::neutral_relative_mouse(),
         ]);
     }
 
@@ -438,12 +482,15 @@ impl KvmApp {
                         // Never replay an old held state: start from neutral.
                         self.keyboard.release_all();
                         self.mouse.release_all();
+                        self.relative_buttons = 0;
+                        self.relative.reset();
                         self.physical_modifiers = 0;
                         let mut payloads = vec![kvm_core::protocol::neutral_keyboard()];
                         // Without a position, sending (0, 0) would teleport the pointer to a corner.
                         if self.mouse.has_position() {
                             payloads.push(self.mouse.release_payload());
                         }
+                        payloads.push(kvm_core::protocol::neutral_relative_mouse());
                         self.send_payloads(payloads);
                         self.toast(Tone::Success, "Keyboard and mouse ready");
                         self.reset_status_queries();
@@ -500,10 +547,58 @@ impl KvmApp {
                             self.usb_retry_attempt = 0;
                         }
                     }
+                    Reply::MouseConfig(status) => {
+                        self.mouse_query_pending = false;
+                        self.mouse_config_failures = 0;
+                        self.mouse_config_unsupported = false;
+                        if self.mouse_status != Some(status) {
+                            log::info!("firmware mouse status: {status:?}");
+                        }
+                        self.mouse_status = Some(status);
+                        self.mouse_refresh_at = Some(self.now + MOUSE_POLL_INTERVAL);
+                        if let Some(requested) = self.mouse_config_requested {
+                            if status.topology == requested {
+                                self.mouse_config_requested = None;
+                                self.mouse_config_deadline = None;
+                                self.mouse_topology_busy = false;
+                                let suffix = if status.configured {
+                                    "the target re-enumerated"
+                                } else {
+                                    "waiting for the target"
+                                };
+                                self.toast(
+                                    Tone::Success,
+                                    format!(
+                                        "Controlled USB topology: {} ({suffix})",
+                                        status.topology.label()
+                                    ),
+                                );
+                            }
+                        }
+                    }
                 },
                 PlatformEvent::QueryFailed { kind, message } => match kind {
                     ReplyKind::LedState => {
                         self.led_query_pending = false;
+                    }
+                    ReplyKind::MouseConfig => {
+                        // Three timeouts mean old firmware; retry slowly so a reflash recovers.
+                        self.mouse_query_pending = false;
+                        self.mouse_config_failures = self.mouse_config_failures.saturating_add(1);
+                        if self.mouse_config_failures >= 3 {
+                            if !self.mouse_config_unsupported {
+                                self.mouse_config_unsupported = true;
+                                self.toast(
+                                    Tone::Warning,
+                                    "This firmware cannot report mouse modes. Relative mode \
+                                     needs a firmware update; absolute control still works.",
+                                );
+                            }
+                            self.mouse_refresh_at = Some(self.now + MOUSE_RETRY_INTERVAL);
+                        } else {
+                            self.mouse_refresh_at = Some(self.now + MOUSE_POLL_INTERVAL);
+                        }
+                        log::debug!("mouse configuration query failed: {message}");
                     }
                     ReplyKind::UsbSwitchStatus => {
                         self.usb_query_pending = false;
@@ -528,6 +623,8 @@ impl KvmApp {
                     log::warn!("HID write failed, stopping remote control: {message}");
                     self.keyboard.release_all();
                     self.mouse.release_all();
+                    self.relative_buttons = 0;
+                    self.relative.reset();
                     self.physical_modifiers = 0;
                     self.control_enabled = false;
                     self.usb.busy = false;
@@ -536,6 +633,7 @@ impl KvmApp {
                     self.usb.error = Some(message.clone());
                     self.led_query_pending = false;
                     self.usb_query_pending = false;
+                    self.mouse_query_pending = false;
                     self.queue_release_reports();
                     self.toast(
                         Tone::Danger,
@@ -686,7 +784,8 @@ impl KvmApp {
         if !self.hid_state.is_ready() {
             return ControlPhase::Paused(PauseReason::DeviceError);
         }
-        if !self.video_state.is_ready() {
+        // Relative mode needs no video rectangle, enabling blind control.
+        if !self.video_state.is_ready() && self.effective_mouse_mode() != MouseMode::Relative {
             return ControlPhase::Paused(PauseReason::NoVideo);
         }
         if self.task.running {
@@ -699,6 +798,88 @@ impl KvmApp {
             return ControlPhase::Paused(PauseReason::FocusLost);
         }
         ControlPhase::Live
+    }
+
+    /// Resolves the requested mode against the current topology.
+    pub(crate) fn effective_mouse_mode(&self) -> MouseMode {
+        if self.mouse_config_unsupported {
+            // Old firmware ignores relative commands; never claim it works.
+            return MouseMode::Absolute;
+        }
+        let firmware_relative = self
+            .mouse_status
+            .is_some_and(|status| status.relative_active());
+        let mode = self.config.control.mouse_mode.resolve(firmware_relative);
+        match (mode, self.mouse_status) {
+            (MouseMode::Relative, Some(status)) if !status.supports_relative() => {
+                MouseMode::Absolute
+            }
+            (MouseMode::Absolute, Some(status)) if !status.supports_absolute() => {
+                MouseMode::Relative
+            }
+            _ => mode,
+        }
+    }
+
+    pub(crate) fn relative_pointer(&self) -> bool {
+        self.effective_mouse_mode() == MouseMode::Relative
+    }
+
+    /// Releases both pointers when the effective device changes, so no button sticks.
+    fn sync_mouse_mode(&mut self) {
+        let effective = self.effective_mouse_mode();
+        if self.mouse_mode_applied == Some(effective) {
+            return;
+        }
+        let previous = self.mouse_mode_applied.replace(effective);
+        let was_live = self.control.is_live();
+        self.mouse_mode_changed = true;
+        let released_absolute = self.mouse.release_all();
+        let released_relative = std::mem::take(&mut self.relative_buttons) != 0;
+        self.relative.reset();
+        self.wheel.reset();
+        let mut payloads = Vec::new();
+        if released_absolute {
+            payloads.push(self.mouse.release_payload());
+        }
+        // Clear the other pointer in case its button was held.
+        if released_relative || was_live {
+            payloads.push(kvm_core::protocol::neutral_relative_mouse());
+        }
+        self.send_payloads(payloads);
+        if previous.is_some() && self.config.control.mouse_mode == MouseModePref::Auto {
+            match effective {
+                MouseMode::Relative => self.toast(
+                    Tone::Accent,
+                    "Target uses the Boot mouse protocol: relative pointer enabled. The local \
+                     cursor is locked while controlling; press F12 to release it.",
+                ),
+                MouseMode::Absolute => self.toast(
+                    Tone::Success,
+                    "Target uses the Report protocol: absolute pointer enabled.",
+                ),
+            }
+        }
+        log::info!("mouse mode: {effective:?}");
+    }
+
+    /// Locks and hides the local cursor only while relative control is live.
+    fn sync_cursor_capture(&mut self, ctx: &Context) {
+        let capture = self.control.is_live() && self.effective_mouse_mode() == MouseMode::Relative;
+        if capture == self.cursor_captured {
+            return;
+        }
+        self.cursor_captured = capture;
+        if capture {
+            // Locked clips the pointer to one point and still delivers raw `MouseMoved`.
+            ctx.send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::Locked));
+            ctx.send_viewport_cmd(ViewportCommand::CursorVisible(false));
+            log::info!("relative pointer captured the local cursor");
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::None));
+            ctx.send_viewport_cmd(ViewportCommand::CursorVisible(true));
+            log::info!("local cursor released");
+        }
     }
 
     fn sync_control(&mut self, ctx: &Context) {
@@ -716,6 +897,8 @@ impl KvmApp {
             // Leaving control releases everything; entering it starts neutral.
             let released_keys = self.keyboard.release_all();
             let released_buttons = self.mouse.release_all();
+            let released_relative = std::mem::take(&mut self.relative_buttons) != 0;
+            self.relative.reset();
             self.physical_modifiers = 0;
             self.wheel.reset();
             let mut payloads = Vec::new();
@@ -724,6 +907,10 @@ impl KvmApp {
             }
             if released_buttons {
                 payloads.push(self.mouse.release_payload());
+            }
+            // Neutral is harmless when entering and required when leaving.
+            if released_relative || was_live {
+                payloads.push(kvm_core::protocol::neutral_relative_mouse());
             }
             if next.is_live() {
                 // Drop leftover focus so a forwarded `Tab` cannot make `Space` click a button.
@@ -747,6 +934,7 @@ impl KvmApp {
         let events = ctx.input(|input| input.events.clone());
         let release_key = self.config.control.release_key.physical_key();
         let mut live = self.control.is_live();
+        let relative = self.relative_pointer();
         let local_text_focus = ctx.text_edit_focused();
         let mut payloads: Vec<Payload> = Vec::new();
         // Key/text events owned here must not reach local widgets like the toolbar.
@@ -870,7 +1058,8 @@ impl KvmApp {
                     }
                 }
                 egui::Event::PointerMoved(position) => {
-                    if !live {
+                    // Do not map the locked cursor position to an absolute jump.
+                    if !live || relative || self.mouse_mode_changed {
                         continue;
                     }
                     // Held buttons keep tracking outside the picture; a plain hover does not.
@@ -883,6 +1072,24 @@ impl KvmApp {
                         if self.mouse.set_position(x, y) {
                             push_mouse_move(&mut payloads, self.mouse.payload(), &mut move_slot);
                         }
+                    }
+                }
+                egui::Event::MouseMoved(delta) => {
+                    if !live || !relative {
+                        continue;
+                    }
+                    move_slot = None;
+                    let sensitivity = self.config.control.relative_sensitivity;
+                    let mut steps = Vec::new();
+                    self.relative
+                        .push(delta.x * sensitivity, delta.y * sensitivity, &mut steps);
+                    for (dx, dy) in steps {
+                        payloads.push(protocol::relative_mouse_report(
+                            self.relative_buttons,
+                            dx,
+                            dy,
+                            0,
+                        ));
                     }
                 }
                 egui::Event::PointerButton {
@@ -898,6 +1105,30 @@ impl KvmApp {
                         continue;
                     };
                     move_slot = None;
+                    if relative {
+                        // Every click belongs to the target while captured.
+                        if !self.cursor_captured && !self.pointer_on_video(*pos) {
+                            continue;
+                        }
+                        if *pressed {
+                            if self.relative_buttons & button.bit() != 0 {
+                                continue;
+                            }
+                            self.relative_buttons |= button.bit();
+                        } else {
+                            if self.relative_buttons & button.bit() == 0 {
+                                continue;
+                            }
+                            self.relative_buttons &= !button.bit();
+                        }
+                        payloads.push(protocol::relative_mouse_report(
+                            self.relative_buttons,
+                            0,
+                            0,
+                            0,
+                        ));
+                        continue;
+                    }
                     if *pressed {
                         // A press on the toolbar, panel, popup or letterbox bars is a local click.
                         if !self.pointer_on_video(*pos) {
@@ -927,21 +1158,37 @@ impl KvmApp {
                     if !live {
                         continue;
                     }
-                    // Scrolling a side panel or dialog must not scroll the remote window.
-                    let on_video = ctx
-                        .input(|input| input.pointer.hover_pos())
-                        .map(|pos| self.pointer_on_video(pos))
-                        .unwrap_or(false);
-                    if !on_video {
-                        continue;
+                    // Relative mode has no picture rectangle; forward the wheel.
+                    if !relative {
+                        let on_video = ctx
+                            .input(|input| input.pointer.hover_pos())
+                            .map(|pos| self.pointer_on_video(pos))
+                            .unwrap_or(false);
+                        if !on_video {
+                            continue;
+                        }
                     }
                     move_slot = None;
                     let Some(steps) = input::wheel_steps(event) else {
                         continue;
                     };
-                    let whole = self.wheel.push_steps(steps);
-                    if whole != 0 {
-                        payloads.push(self.mouse.payload_with_wheel(whole));
+                    if relative {
+                        let mut wheel = self.wheel.push_steps(steps);
+                        // Split a large wheel span into 8-bit steps.
+                        while wheel != 0 {
+                            payloads.push(protocol::relative_mouse_report(
+                                self.relative_buttons,
+                                0,
+                                0,
+                                wheel,
+                            ));
+                            wheel = self.wheel.push_steps(0.0);
+                        }
+                    } else {
+                        let whole = self.wheel.push_steps(steps);
+                        if whole != 0 {
+                            payloads.push(self.mouse.payload_with_wheel(whole));
+                        }
                     }
                 }
                 egui::Event::WindowFocused(false) if self.config.control.release_on_focus_loss => {
@@ -953,6 +1200,10 @@ impl KvmApp {
                     if self.mouse.release_all() {
                         release.push(self.mouse.release_payload());
                     }
+                    if std::mem::take(&mut self.relative_buttons) != 0 {
+                        release.push(kvm_core::protocol::neutral_relative_mouse());
+                    }
+                    self.relative.reset();
                     self.physical_modifiers = 0;
                     payloads.extend(release);
                 }
@@ -973,6 +1224,7 @@ impl KvmApp {
         }
 
         self.send_payloads(payloads);
+        self.mouse_mode_changed = false;
         // The release key and focus loss can end control mid-frame; apply it now.
         self.sync_control(ctx);
     }
@@ -1090,6 +1342,7 @@ impl KvmApp {
     pub(crate) fn start_control(&mut self) {
         self.control_enabled = true;
         self.refresh_leds();
+        self.refresh_mouse_config();
     }
 
     pub(crate) fn stop_control(&mut self) {
@@ -1158,6 +1411,7 @@ impl KvmApp {
     fn query_state_in_background(&mut self) {
         self.refresh_leds();
         self.refresh_usb();
+        self.refresh_mouse_config();
     }
 
     fn refresh_usb(&mut self) {
@@ -1169,9 +1423,78 @@ impl KvmApp {
             .send(PlatformCommand::Query(ReplyKind::UsbSwitchStatus));
     }
 
+    fn refresh_mouse_config(&mut self) {
+        if !self.hid_state.is_ready() || self.mouse_query_pending {
+            return;
+        }
+        self.mouse_query_pending = true;
+        self.backend
+            .send(PlatformCommand::Query(ReplyKind::MouseConfig));
+    }
+
+    /// The preference is client-side; the device is never re-enumerated for it.
+    pub(crate) fn set_mouse_mode_pref(&mut self, pref: MouseModePref) {
+        let effective = pref.resolve(
+            self.mouse_status
+                .is_some_and(|status| status.relative_active()),
+        );
+        if effective == MouseMode::Relative && self.mouse_config_unsupported {
+            self.toast(
+                Tone::Warning,
+                "This firmware has no relative mouse interface; update the firmware to use it",
+            );
+            return;
+        }
+        if let Some(status) = self.mouse_status {
+            if effective == MouseMode::Relative && !status.supports_relative() {
+                self.toast(
+                    Tone::Warning,
+                    "The controlled mouse has no relative interface in this topology",
+                );
+                return;
+            }
+            if effective == MouseMode::Absolute && !status.supports_absolute() {
+                self.toast(
+                    Tone::Warning,
+                    "The controlled mouse has no absolute interface in this topology",
+                );
+                return;
+            }
+        }
+        self.config.control.mouse_mode = pref;
+        self.save_config();
+    }
+
+    /// Switches USB2 topology; USB1 stays connected.
+    pub(crate) fn apply_mouse_topology(
+        &mut self,
+        topology: MouseTopology,
+        flags: MouseConfigFlags,
+    ) {
+        if !self.hid_state.is_ready() {
+            self.toast(Tone::Warning, "Keyboard/mouse device is not connected");
+            return;
+        }
+        if self.mouse_topology_busy {
+            return;
+        }
+        self.mouse_topology_busy = true;
+        self.mouse_config_requested = Some(topology);
+        self.mouse_config_deadline = Some(self.now + MOUSE_CONFIG_TIMEOUT);
+        self.mouse_refresh_at = Some(self.now + MOUSE_CONFIG_SETTLE);
+        self.backend.send(PlatformCommand::SendPayloads(vec![
+            protocol::set_mouse_config(topology, flags),
+        ]));
+        self.toast(
+            Tone::Accent,
+            format!("Switching the controlled USB to {}", topology.label()),
+        );
+    }
+
     fn reset_status_queries(&mut self) {
         self.led_query_pending = false;
         self.usb_query_pending = false;
+        self.mouse_query_pending = false;
         self.led_refresh_at = None;
         self.led_poll_next = None;
         self.usb_refresh_at = None;
@@ -1179,6 +1502,12 @@ impl KvmApp {
         self.usb.busy = false;
         self.usb_requested = None;
         self.usb_request_deadline = None;
+        self.mouse_refresh_at = None;
+        self.mouse_config_failures = 0;
+        self.mouse_config_unsupported = false;
+        self.mouse_config_requested = None;
+        self.mouse_config_deadline = None;
+        self.mouse_topology_busy = false;
     }
 
     fn pause_status_queries(&mut self) {
@@ -1219,6 +1548,20 @@ impl KvmApp {
             self.usb_refresh_at = None;
             self.refresh_usb();
         }
+        if !self.mouse_query_pending && self.mouse_refresh_at.is_some_and(|at| self.now >= at) {
+            self.mouse_refresh_at = None;
+            self.refresh_mouse_config();
+        }
+        if self.mouse_topology_busy
+            && self
+                .mouse_config_deadline
+                .is_some_and(|deadline| self.now >= deadline)
+        {
+            self.mouse_topology_busy = false;
+            self.mouse_config_requested = None;
+            self.mouse_config_deadline = None;
+            self.toast(Tone::Warning, "The mouse topology change was not confirmed");
+        }
         if self.usb_requested.is_some()
             && self
                 .usb_request_deadline
@@ -1246,12 +1589,22 @@ impl KvmApp {
         } else {
             self.usb_refresh_at
         };
+        let mouse = if self.mouse_query_pending {
+            None
+        } else {
+            self.mouse_refresh_at
+        };
         let confirm = if self.usb_requested.is_some() {
             self.usb_request_deadline
         } else {
             None
         };
-        [led, usb, confirm]
+        let topology = if self.mouse_topology_busy {
+            self.mouse_config_deadline
+        } else {
+            None
+        };
+        [led, usb, mouse, confirm, topology]
             .into_iter()
             .flatten()
             .min_by(f64::total_cmp)
@@ -1476,7 +1829,8 @@ fn mouse_button(button: egui::PointerButton) -> Option<MouseButton> {
         egui::PointerButton::Primary => Some(MouseButton::Left),
         egui::PointerButton::Secondary => Some(MouseButton::Right),
         egui::PointerButton::Middle => Some(MouseButton::Middle),
-        _ => None,
+        egui::PointerButton::Extra1 => Some(MouseButton::Back),
+        egui::PointerButton::Extra2 => Some(MouseButton::Forward),
     }
 }
 
@@ -1604,6 +1958,29 @@ mod interaction_tests {
                 .into_iter()
                 .filter(|payload| payload.command() == kvm_core::protocol::command::MOUSE)
                 .collect()
+        }
+
+        fn sent_relative_mouse(&mut self) -> Vec<Payload> {
+            self.sent()
+                .into_iter()
+                .filter(|payload| payload.command() == kvm_core::protocol::command::MOUSE_REL)
+                .collect()
+        }
+
+        fn push_mouse_status(
+            &mut self,
+            topology: MouseTopology,
+            mouse_protocol: kvm_core::HidProtocol,
+        ) {
+            self.push(PlatformEvent::Reply(Reply::MouseConfig(
+                MouseConfigStatus {
+                    topology,
+                    flags: MouseConfigFlags::default(),
+                    mouse_protocol,
+                    keyboard_protocol: kvm_core::HidProtocol::Report,
+                    configured: true,
+                },
+            )));
         }
 
         fn click(&mut self, pos: Pos2) {
@@ -1864,6 +2241,135 @@ mod interaction_tests {
         let y = u16::from_le_bytes([sent[0].byte(5), sent[0].byte(6)]);
         assert!((x as i32 - 16384).abs() <= 2, "x={x}");
         assert!((y as i32 - 16384).abs() <= 2, "y={y}");
+    }
+
+    #[test]
+    fn auto_mode_switches_to_relative_when_the_target_selects_boot_protocol() {
+        let mut harness = Harness::new();
+        harness.make_ready();
+        assert_eq!(harness.app.effective_mouse_mode(), MouseMode::Absolute);
+
+        harness.push_mouse_status(MouseTopology::Dual, kvm_core::HidProtocol::Boot);
+        harness.frame(Vec::new());
+        assert_eq!(harness.app.effective_mouse_mode(), MouseMode::Relative);
+        let _ = harness.sent();
+
+        harness.frame(vec![Event::MouseMoved(Vec2::new(12.0, -7.0))]);
+        let sent = harness.sent_relative_mouse();
+        assert_eq!(sent.len(), 1, "expected one relative report: {sent:?}");
+        assert_eq!(sent[0].byte(3), 12);
+        assert_eq!(sent[0].byte(4), (-7i8) as u8);
+        assert!(
+            harness.sent_mouse().is_empty(),
+            "absolute reports must stop in relative mode"
+        );
+    }
+
+    #[test]
+    fn auto_mode_returns_to_absolute_after_the_boot_protocol_ends() {
+        let mut harness = Harness::new();
+        harness.make_ready();
+        harness.push_mouse_status(MouseTopology::Dual, kvm_core::HidProtocol::Boot);
+        harness.frame(Vec::new());
+        harness.frame(vec![Event::MouseMoved(Vec2::new(5.0, 5.0))]);
+        assert_eq!(harness.app.effective_mouse_mode(), MouseMode::Relative);
+
+        harness.push_mouse_status(MouseTopology::Dual, kvm_core::HidProtocol::Report);
+        harness.frame(Vec::new());
+        assert_eq!(harness.app.effective_mouse_mode(), MouseMode::Absolute);
+        let _ = harness.sent_relative_mouse();
+
+        let centre = harness.app.content_rect.center();
+        harness.frame(vec![Event::PointerMoved(centre)]);
+        assert!(
+            !harness.sent_mouse().is_empty(),
+            "absolute movement did not resume"
+        );
+    }
+
+    #[test]
+    fn relative_mode_works_without_video_and_forwards_clicks() {
+        let mut harness = Harness::new();
+        harness.app.config.control.mouse_mode = MouseModePref::Relative;
+        harness.push(PlatformEvent::HidChanged(LinkState::Ready));
+        harness.frame(Vec::new());
+        harness.app.start_control();
+        harness.frame(Vec::new());
+        harness.frame(Vec::new());
+        assert_eq!(
+            harness.app.control,
+            ControlPhase::Live,
+            "relative control must not pause without video"
+        );
+        let _ = harness.sent();
+
+        harness.frame(vec![Event::PointerButton {
+            pos: Pos2::new(10.0, 10.0),
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        harness.frame(vec![Event::PointerButton {
+            pos: Pos2::new(10.0, 10.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        let sent = harness.sent_relative_mouse();
+        assert_eq!(
+            sent.len(),
+            2,
+            "press and release were not forwarded: {sent:?}"
+        );
+        assert_eq!(sent[0].byte(2), kvm_core::protocol::button::LEFT);
+        assert_eq!(sent[1].byte(2), 0);
+    }
+
+    #[test]
+    fn old_firmware_disables_relative_mode_after_three_timeouts() {
+        let mut harness = Harness::new();
+        harness.make_ready();
+        for _ in 0..3 {
+            harness.push(PlatformEvent::QueryFailed {
+                kind: ReplyKind::MouseConfig,
+                message: "no mouse configuration reply".to_string(),
+            });
+            harness.frame(Vec::new());
+        }
+        assert!(harness.app.mouse_config_unsupported);
+        assert_eq!(harness.app.effective_mouse_mode(), MouseMode::Absolute);
+
+        harness.app.set_mouse_mode_pref(MouseModePref::Relative);
+        assert_eq!(
+            harness.app.config.control.mouse_mode,
+            MouseModePref::Auto,
+            "relative mode was accepted on a firmware that cannot drive it"
+        );
+        assert!(harness
+            .app
+            .toasts
+            .iter()
+            .any(|toast| toast.tone == Tone::Warning));
+    }
+
+    #[test]
+    fn relative_control_captures_the_cursor_and_releases_it_on_stop() {
+        let mut harness = Harness::new();
+        harness.make_ready();
+        harness.app.config.control.mouse_mode = MouseModePref::Relative;
+        harness.frame(Vec::new());
+        assert!(harness.app.cursor_captured, "the cursor was not captured");
+
+        harness.app.stop_control();
+        harness.frame(Vec::new());
+        assert!(!harness.app.cursor_captured, "the cursor stayed captured");
+        assert!(
+            harness
+                .sent_relative_mouse()
+                .iter()
+                .any(|payload| payload.byte(2) == 0),
+            "stopping control did not release the relative buttons"
+        );
     }
 
     #[test]
@@ -2288,7 +2794,7 @@ mod interaction_tests {
     }
 
     #[test]
-    fn release_all_reports_a_neutral_keyboard_and_mouse_even_when_idle() {
+    fn release_all_reports_a_neutral_keyboard_and_both_mice_even_when_idle() {
         let mut harness = Harness::new();
         harness.make_ready();
         let _ = harness.sent();
@@ -2296,8 +2802,8 @@ mod interaction_tests {
         let sent = harness.sent();
         assert_eq!(
             sent.len(),
-            2,
-            "a manual release must send both reports: {sent:?}"
+            3,
+            "a manual release must send both pointers: {sent:?}"
         );
         assert_eq!(sent[0].command(), kvm_core::protocol::command::KEYBOARD);
         assert_eq!(sent[0].as_bytes(), &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -2307,6 +2813,7 @@ mod interaction_tests {
         let x = u16::from_le_bytes([sent[1].byte(3), sent[1].byte(4)]);
         let y = u16::from_le_bytes([sent[1].byte(5), sent[1].byte(6)]);
         assert_ne!((x, y), (0, 0));
+        assert_eq!(sent[2], kvm_core::protocol::neutral_relative_mouse());
     }
 
     #[test]
@@ -2628,7 +3135,7 @@ mod interaction_tests {
     }
 
     #[test]
-    fn connecting_queries_both_status_cards_without_a_dialog() {
+    fn connecting_queries_every_status_card_without_a_dialog() {
         let mut harness = Harness::new();
         harness.push(PlatformEvent::HidChanged(LinkState::Ready));
         harness.frame(Vec::new());
@@ -2646,6 +3153,13 @@ mod interaction_tests {
                 PlatformCommand::Query(kvm_core::ReplyKind::UsbSwitchStatus)
             )),
             "the USB state was not queried in the background: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                PlatformCommand::Query(kvm_core::ReplyKind::MouseConfig)
+            )),
+            "the mouse protocol was not queried in the background: {commands:?}"
         );
         assert!(!harness.app.dialog.is_open());
     }

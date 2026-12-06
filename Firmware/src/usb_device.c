@@ -10,12 +10,20 @@ enum {
     EP_CONTROL = 0,
     EP_COMMAND = 1,
     EP_KEYBOARD = 1,
-    EP_MOUSE = 2,
+    EP_MOUSE_REL = 2,
+    EP_MOUSE = 3,
     EP_LAST_RESET = 3,
     EP_SHARED = 4,
     EP_PACKET_SIZE = USB_EP0_PACKET_SIZE,
     EP0_IDLE = UEP_R_RES_ACK | UEP_T_RES_NAK,
     EP0_SETUP_TOGGLES = RB_UEP_R_TOG | RB_UEP_T_TOG,
+    DEF_USB_GET_REPORT = 0x01,
+    HID_PROTOCOL_BOOT = 0,
+    HID_PROTOCOL_REPORT = 1,
+    MAX_REPORT_SIZE = 8,
+    CONFIG_FLASH_ADDR = 0x0000,
+    CONFIG_FLASH_PAGE = 256,
+    CONFIG_MAGIC = 0x4B,
 };
 
 typedef struct {
@@ -31,9 +39,11 @@ typedef struct {
     uint16_t remaining;
     uint8_t request;
     uint8_t configuration;
-    uint8_t idle;
-    uint8_t protocol;
     uint8_t remote_wakeup;
+    /* Per-interface HID state: keyboard plus two pointers. */
+    uint8_t idle[USB_MAX_INTERFACES];
+    uint8_t protocol[USB_MAX_INTERFACES];
+    uint8_t last_report[USB_MAX_INTERFACES][MAX_REPORT_SIZE];
 } UsbControl;
 
 typedef struct {
@@ -57,6 +67,20 @@ static UsbDma usb1_dma __attribute__((aligned(4)));
 static UsbDma usb2_dma __attribute__((aligned(4)));
 static UsbControl usb1_setup;
 static UsbControl usb2_setup;
+
+/* Staged by CMD_MOUSE_CFG from the USB1 ISR. */
+static volatile bool topology_pending;
+static volatile bool mouse_protocol_dirty;
+static volatile uint8_t requested_topology = USB_TOPOLOGY_DUAL;
+static volatile uint8_t requested_flags;
+static uint8_t mouse_flags;
+
+typedef struct __attribute__((aligned(4))) {
+    uint8_t magic;
+    uint8_t topology;
+    uint8_t flags;
+    uint8_t checksum;
+} StoredConfig;
 
 #define ENDPOINT(prefix, n) {&R8_##prefix##n##_CTRL, &R8_##prefix##n##_T_LEN}
 
@@ -93,6 +117,77 @@ static void send_input(const UsbPort *port, uint8_t endpoint, const uint8_t *dat
     arm_input(&port->ep[endpoint], length);
 }
 
+static void cache_report(UsbControl *state, uint8_t interface, const uint8_t *data, uint8_t length)
+{
+    if (interface >= USB_MAX_INTERFACES || length > MAX_REPORT_SIZE) {
+        return;
+    }
+    memset(state->last_report[interface], 0, MAX_REPORT_SIZE);
+    memcpy(state->last_report[interface], data, length);
+}
+
+static void reset_control(UsbControl *state)
+{
+    state->descriptor = NULL;
+    state->remaining = 0;
+    state->request = 0;
+    state->configuration = 0;
+    state->remote_wakeup = 0;
+    for (uint8_t interface = 0; interface < USB_MAX_INTERFACES; ++interface) {
+        state->idle[interface] = 0;
+        state->protocol[interface] = HID_PROTOCOL_REPORT;
+        memset(state->last_report[interface], 0, MAX_REPORT_SIZE);
+    }
+}
+
+/* HID 1.11 §7.2.6: an interface starts in Report protocol after reset/config. */
+static void reset_protocols(UsbControl *state)
+{
+    for (uint8_t interface = 0; interface < USB_MAX_INTERFACES; ++interface) {
+        state->protocol[interface] = HID_PROTOCOL_REPORT;
+        memset(state->last_report[interface], 0, MAX_REPORT_SIZE);
+    }
+}
+
+static uint8_t controlled_interface_count(void)
+{
+    return usb_descriptors_interface_count(true);
+}
+
+/* Primary mouse: relative in Dual/BootOnly, absolute in AbsOnly. */
+static uint8_t mouse_interface(void)
+{
+    return USB_IF_MOUSE;
+}
+
+static bool is_boot_interface(uint8_t interface)
+{
+    if (interface >= controlled_interface_count()) {
+        return false;
+    }
+    if (interface == USB_IF_KEYBOARD) {
+        return true;
+    }
+    return interface == USB_IF_MOUSE &&
+           usb_descriptors_topology() != USB_TOPOLOGY_ABS_ONLY;
+}
+
+static uint8_t interface_report_length(uint8_t interface)
+{
+    if (interface >= controlled_interface_count()) {
+        return 0;
+    }
+    if (interface == USB_IF_KEYBOARD) {
+        return KVM_KEYBOARD_REPORT_SIZE;
+    }
+    if (interface == USB_IF_MOUSE) {
+        return usb_descriptors_topology() == USB_TOPOLOGY_ABS_ONLY
+                   ? KVM_MOUSE_REPORT_SIZE
+                   : KVM_MOUSE_REL_REPORT_SIZE;
+    }
+    return KVM_MOUSE_REPORT_SIZE;
+}
+
 void kvm_usb_send_reply(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
 {
     send_input(&usb1, EP_COMMAND, report, KVM_COMMAND_REPORT_SIZE);
@@ -101,11 +196,144 @@ void kvm_usb_send_reply(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
 void kvm_usb_send_keyboard(const uint8_t report[KVM_KEYBOARD_REPORT_SIZE])
 {
     send_input(&usb2, EP_KEYBOARD, report, KVM_KEYBOARD_REPORT_SIZE);
+    cache_report(&usb2_setup, USB_IF_KEYBOARD, report, KVM_KEYBOARD_REPORT_SIZE);
 }
 
 void kvm_usb_send_mouse(const uint8_t report[KVM_MOUSE_REPORT_SIZE])
 {
+    if (usb_descriptors_topology() == USB_TOPOLOGY_BOOT_ONLY) {
+        return;
+    }
     send_input(&usb2, EP_MOUSE, report, KVM_MOUSE_REPORT_SIZE);
+    cache_report(&usb2_setup,
+                 usb_descriptors_topology() == USB_TOPOLOGY_ABS_ONLY ? USB_IF_MOUSE : USB_IF_ABS_MOUSE,
+                 report, KVM_MOUSE_REPORT_SIZE);
+}
+
+void kvm_usb_send_mouse_relative(const uint8_t report[KVM_MOUSE_REL_REPORT_SIZE])
+{
+    if (usb_descriptors_topology() == USB_TOPOLOGY_ABS_ONLY) {
+        return;
+    }
+    uint8_t length = KVM_MOUSE_REL_REPORT_SIZE;
+    /* Strict 3-byte report for legacy BIOSes in Boot protocol. */
+    if (usb2_setup.protocol[mouse_interface()] == HID_PROTOCOL_BOOT &&
+        (mouse_flags & USB_MOUSE_FLAG_STRICT_3BYTE) != 0) {
+        length = 3;
+    }
+    send_input(&usb2, EP_MOUSE_REL, report, length);
+    cache_report(&usb2_setup, USB_IF_MOUSE, report, length);
+}
+
+uint8_t kvm_usb_mouse_protocol(void)
+{
+    if (usb_descriptors_topology() == USB_TOPOLOGY_ABS_ONLY) {
+        return HID_PROTOCOL_REPORT;
+    }
+    return usb2_setup.protocol[mouse_interface()];
+}
+
+static uint8_t active_topology(void)
+{
+    return topology_pending ? requested_topology : usb_descriptors_topology();
+}
+
+static uint8_t active_flags(void)
+{
+    return (topology_pending ? requested_flags : mouse_flags) & USB_MOUSE_FLAG_STRICT_3BYTE;
+}
+
+void kvm_usb_get_status(uint8_t *topology, uint8_t *flags, uint8_t *mouse_protocol,
+                        uint8_t *keyboard_protocol, bool *configured)
+{
+    *topology = active_topology();
+    *flags = active_flags();
+    *mouse_protocol = kvm_usb_mouse_protocol();
+    *keyboard_protocol = usb2_setup.protocol[USB_IF_KEYBOARD];
+    *configured = usb2_setup.configuration != 0 && !topology_pending;
+}
+
+bool kvm_usb_take_protocol_change(void)
+{
+    const bool changed = mouse_protocol_dirty;
+    mouse_protocol_dirty = false;
+    return changed;
+}
+
+static bool stored_config_valid(const StoredConfig *stored)
+{
+    return stored->magic == CONFIG_MAGIC && stored->topology < USB_TOPOLOGY_COUNT &&
+           stored->checksum == (uint8_t)(stored->magic ^ stored->topology ^ stored->flags);
+}
+
+static void load_mouse_config(void)
+{
+    StoredConfig stored;
+    memset(&stored, 0, sizeof(stored));
+    if (EEPROM_READ(CONFIG_FLASH_ADDR, &stored, sizeof(stored)) == 0 &&
+        stored_config_valid(&stored)) {
+        usb_descriptors_set_topology(stored.topology);
+        mouse_flags = stored.flags & USB_MOUSE_FLAG_STRICT_3BYTE;
+    }
+}
+
+static void persist_mouse_config(uint8_t topology, uint8_t flags)
+{
+    StoredConfig stored;
+    stored.magic = CONFIG_MAGIC;
+    stored.topology = topology;
+    stored.flags = flags & USB_MOUSE_FLAG_STRICT_3BYTE;
+    stored.checksum = (uint8_t)(stored.magic ^ stored.topology ^ stored.flags);
+    EEPROM_ERASE(CONFIG_FLASH_ADDR, CONFIG_FLASH_PAGE);
+    EEPROM_WRITE(CONFIG_FLASH_ADDR, &stored, sizeof(stored));
+}
+
+void kvm_usb_configure(uint8_t topology, uint8_t flags)
+{
+    if (topology >= USB_TOPOLOGY_COUNT) {
+        return;
+    }
+    /* Staged here; `kvm_usb_poll` applies it in the main loop. */
+    requested_topology = topology;
+    requested_flags = flags;
+    topology_pending = true;
+}
+
+static void usb2_disconnect(void)
+{
+    R8_USB2_CTRL &= ~RB_UC_DEV_PU_EN;
+    R8_U2DEV_CTRL = RB_UD_PD_DIS;
+    R16_PIN_ANALOG_IE &= ~RB_PIN_USB2_DP_PU;
+}
+
+void kvm_usb_poll(void)
+{
+    if (!topology_pending) {
+        return;
+    }
+    const uint8_t topology = requested_topology;
+    const uint8_t flags = requested_flags;
+
+    if ((flags & USB_MOUSE_FLAG_PERSIST) != 0) {
+        persist_mouse_config(topology, flags);
+    }
+    mouse_flags = flags & USB_MOUSE_FLAG_STRICT_3BYTE;
+    if (topology == usb_descriptors_topology()) {
+        /* Same layout: the request only changed the strict report option. */
+        topology_pending = false;
+        return;
+    }
+
+    /* Swap descriptors before the target re-enumerates; USB1 stays connected. */
+    PFIC_DisableIRQ(USB2_IRQn);
+    usb_descriptors_set_topology(topology);
+    usb2_disconnect();
+    mDelaymS(150);
+    USB2_DeviceInit();
+    reset_control(&usb2_setup);
+    PFIC_EnableIRQ(USB2_IRQn);
+    mouse_protocol_dirty = true;
+    topology_pending = false;
 }
 
 static uint8_t packet_length(uint16_t remaining)
@@ -132,23 +360,57 @@ static bool hid_setup(const UsbPort *port, const USB_SETUP_REQ *request)
 {
     UsbControl *state = port->setup;
     uint8_t *buffer = port->dma->control;
+    uint8_t interface = (uint8_t)request->wIndex;
+    uint8_t interfaces = port->controlled ? controlled_interface_count() : 1;
+
+    /* A stale wIndex (older descriptors, a buggy host) must STALL, not corrupt state. */
+    if (interface >= interfaces) {
+        return false;
+    }
 
     switch (request->bRequest) {
     case DEF_USB_SET_IDLE:
-        /* The original USB2 handler also reads USB1's EP0 byte here. */
-        state->idle = usb1_dma.control[3];
+        /* The original code read USB1's EP0 byte here; wValue's high byte is the duration. */
+        state->idle[interface] = (uint8_t)(request->wValue >> 8);
         return true;
     case DEF_USB_SET_REPORT:
         return true;
-    case DEF_USB_SET_PROTOCOL:
-        state->protocol = (uint8_t)request->wValue;
+    case DEF_USB_SET_PROTOCOL: {
+        if (request->wValue > HID_PROTOCOL_REPORT || !port->controlled ||
+            !is_boot_interface(interface)) {
+            return false;
+        }
+        const uint8_t previous = state->protocol[interface];
+        state->protocol[interface] = (uint8_t)request->wValue;
+        if (interface == mouse_interface() && previous != (uint8_t)request->wValue) {
+            mouse_protocol_dirty = true;
+        }
         return true;
+    }
     case DEF_USB_GET_IDLE:
-        buffer[0] = state->idle;
+        buffer[0] = state->idle[interface];
+        limit_response(state, 1);
         return true;
     case DEF_USB_GET_PROTOCOL:
-        buffer[0] = state->protocol;
+        if (!port->controlled || !is_boot_interface(interface)) {
+            return false;
+        }
+        buffer[0] = state->protocol[interface];
+        limit_response(state, 1);
         return true;
+    case DEF_USB_GET_REPORT: {
+        /* Appendix G makes Get_Report mandatory for boot devices; return the last sent report. */
+        if (!port->controlled || (request->wValue >> 8) != 0x01) {
+            return false;
+        }
+        uint8_t length = interface_report_length(interface);
+        if (length == 0) {
+            return false;
+        }
+        memcpy(buffer, state->last_report[interface], length);
+        limit_response(state, length);
+        return true;
+    }
     default:
         return false;
     }
@@ -238,9 +500,17 @@ static bool standard_setup(const UsbPort *port, const USB_SETUP_REQ *request)
         buffer[0] = state->configuration;
         limit_response(state, 1);
         return true;
-    case USB_SET_CONFIGURATION:
+    case USB_SET_CONFIGURATION: {
+        const uint8_t previous = state->protocol[mouse_interface()];
         state->configuration = (uint8_t)request->wValue;
+        if (port->controlled) {
+            reset_protocols(state);
+            if (previous != HID_PROTOCOL_REPORT) {
+                mouse_protocol_dirty = true;
+            }
+        }
         return true;
+    }
     case USB_CLEAR_FEATURE:
     case USB_SET_FEATURE:
         return change_feature(port, request, request->bRequest == USB_SET_FEATURE);
@@ -398,9 +668,14 @@ static void handle_interrupt(const UsbPort *port)
             *port->flags = RB_UIF_TRANSFER;
         }
     } else if (flags & RB_UIF_BUS_RST) {
+        const uint8_t previous_protocol = port->setup->protocol[mouse_interface()];
         *port->address = 0;
         for (uint8_t i = 0; i <= EP_LAST_RESET; ++i) {
             *port->ep[i].control = EP0_IDLE;
+        }
+        reset_control(port->setup);
+        if (port->controlled && previous_protocol != HID_PROTOCOL_REPORT) {
+            mouse_protocol_dirty = true;
         }
         *port->flags = RB_UIF_BUS_RST;
     } else if (flags & RB_UIF_SUSPEND) {
@@ -420,6 +695,10 @@ static void handle_interrupt(const UsbPort *port)
 
 void kvm_usb_init(void)
 {
+    load_mouse_config();
+    reset_control(&usb1_setup);
+    reset_control(&usb2_setup);
+
     pEP0_RAM_Addr = usb1_dma.control;
     pEP1_RAM_Addr = usb1_dma.data[0];
     pEP2_RAM_Addr = usb1_dma.data[1];

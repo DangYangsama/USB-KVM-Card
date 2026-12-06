@@ -303,6 +303,7 @@ impl PlatformBackend for DesktopBackend {
                 let payload = match kind {
                     ReplyKind::LedState => protocol::query_led_state(),
                     ReplyKind::UsbSwitchStatus => protocol::query_usb_switch(),
+                    ReplyKind::MouseConfig => protocol::query_mouse_config(),
                 };
                 self.queue_hid(HidCommand::Query { payload, kind });
             }
