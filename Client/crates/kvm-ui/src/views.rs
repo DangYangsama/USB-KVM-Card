@@ -455,7 +455,7 @@ impl KvmApp {
                     .color(palette.text_dim),
             );
 
-            if self.task.running {
+            if self.task.shows_progress() {
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new(&self.task.label)
@@ -515,7 +515,7 @@ impl KvmApp {
             ui.set_width(ui.available_width());
             widgets::section_heading(ui, &theme, "Shortcuts", None);
             ui.add_space(6.0);
-            let enabled = self.hid_state.is_ready() && !self.task.running;
+            let enabled = self.hid_state.is_ready() && !self.task.shows_progress();
             let width = (ui.available_width() - 8.0) / 2.0;
             egui::Grid::new("preset-grid")
                 .num_columns(2)
@@ -931,7 +931,7 @@ impl KvmApp {
                                     .color(palette.text_dim),
                             );
                         }
-                        if self.task.running {
+                        if self.task.shows_progress() {
                             ui.add(
                                 egui::ProgressBar::new(self.task.progress())
                                     .desired_width(120.0)

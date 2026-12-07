@@ -988,7 +988,8 @@ impl KvmApp {
                 .size(12.0),
         );
 
-        if self.task.running {
+        let busy = self.task.shows_progress();
+        if busy {
             ui.add_space(6.0);
             ui.add(
                 egui::ProgressBar::new(self.task.progress())
@@ -1017,8 +1018,8 @@ impl KvmApp {
                 *close = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let enabled = state.is_sendable() && !self.task.running;
-                if self.task.running {
+                let enabled = state.is_sendable() && !busy;
+                if busy {
                     if widgets::danger_button(ui, &self.theme, "Cancel task").clicked() {
                         self.cancel_task();
                     }

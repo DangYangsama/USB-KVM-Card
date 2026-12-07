@@ -148,6 +148,8 @@ impl ControlPhase {
 pub struct TaskState {
     pub label: String,
     pub running: bool,
+    /// Long tasks show progress and pause control; a one-shot chord stays invisible.
+    pub show_progress: bool,
     pub sent: u32,
     pub total: u32,
     pub last_message: Option<String>,
@@ -160,6 +162,10 @@ impl TaskState {
         } else {
             (self.sent as f32 / self.total as f32).clamp(0.0, 1.0)
         }
+    }
+
+    pub fn shows_progress(&self) -> bool {
+        self.running && self.show_progress
     }
 }
 
@@ -259,6 +265,18 @@ mod tests {
         assert!((task.progress() - 0.5).abs() < f32::EPSILON);
         task.sent = 20;
         assert_eq!(task.progress(), 1.0);
+    }
+
+    #[test]
+    fn only_running_tasks_with_progress_are_visible() {
+        let mut task = TaskState::default();
+        assert!(!task.shows_progress());
+        task.running = true;
+        assert!(!task.shows_progress());
+        task.show_progress = true;
+        assert!(task.shows_progress());
+        task.running = false;
+        assert!(!task.shows_progress());
     }
 
     #[test]

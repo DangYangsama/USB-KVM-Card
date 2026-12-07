@@ -32,6 +32,8 @@ const MOUSE_CONFIG_TIMEOUT: f64 = 4.0;
 const MOUSE_CONFIG_SETTLE: f64 = 0.6;
 /// The target updates its LED cache asynchronously after the key release.
 const LED_LOCK_KEY_DELAY: f64 = 0.25;
+/// Tasks this short stay silent: a one-shot chord must not rearrange the interface.
+const TASK_PROGRESS_MIN_DURATION: Duration = Duration::from_millis(150);
 /// The worker confirms a USB switch 250 ms after the command; this is the give-up point.
 const USB_CONFIRM_TIMEOUT: f64 = 2.0;
 const USB_RETRY_DELAYS: [f64; 3] = [1.0, 2.0, 5.0];
@@ -645,12 +647,16 @@ impl KvmApp {
                     self.task.total = total;
                 }
                 PlatformEvent::TaskFinished(outcome) => {
+                    // A one-shot task must not grow the Shortcuts card.
+                    let shows_progress = self.task.shows_progress();
                     self.task.running = false;
                     match &outcome {
                         TaskOutcome::Completed { sent, total } => {
                             self.task.sent = *sent;
                             self.task.total = *total;
-                            self.task.last_message = Some(format!("Sent {sent}/{total}"));
+                            if shows_progress {
+                                self.task.last_message = Some(format!("Sent {sent}/{total}"));
+                            }
                             self.toast(Tone::Success, format!("Task finished ({sent}/{total})"));
                         }
                         TaskOutcome::Cancelled { sent, total } => {
@@ -788,7 +794,7 @@ impl KvmApp {
         if !self.video_state.is_ready() && self.effective_mouse_mode() != MouseMode::Relative {
             return ControlPhase::Paused(PauseReason::NoVideo);
         }
-        if self.task.running {
+        if self.task.shows_progress() {
             return ControlPhase::Paused(PauseReason::Task);
         }
         if self.needs_local_input(ctx) {
@@ -933,7 +939,8 @@ impl KvmApp {
     fn handle_input(&mut self, ctx: &Context) {
         let events = ctx.input(|input| input.events.clone());
         let release_key = self.config.control.release_key.physical_key();
-        let mut live = self.control.is_live();
+        // A task owns the keyboard even when it has no progress UI.
+        let mut live = self.control.is_live() && !self.task.running;
         let relative = self.relative_pointer();
         let local_text_focus = ctx.text_edit_focused();
         let mut payloads: Vec<Payload> = Vec::new();
@@ -1660,6 +1667,7 @@ impl KvmApp {
             self.toast(Tone::Warning, "Another input task is still running");
             return;
         }
+        let show_progress = plan.duration() >= TASK_PROGRESS_MIN_DURATION;
         // The task owns the keyboard: flush state first.
         let mut payloads = Vec::new();
         if self.keyboard.release_all() {
@@ -1670,6 +1678,7 @@ impl KvmApp {
         self.task = TaskState {
             label: plan.description().to_string(),
             running: true,
+            show_progress,
             sent: 0,
             total: plan.total_steps(),
             last_message: None,
@@ -1756,7 +1765,7 @@ impl KvmApp {
             // Slow fallback tick, in case a backend queues a frame without waking us.
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        if self.task.running || !self.toasts.is_empty() {
+        if self.task.shows_progress() || !self.toasts.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
         if let Some(at) = self.next_status_deadline() {
@@ -2178,6 +2187,66 @@ mod interaction_tests {
             delay >= Duration::from_millis(50),
             "the window asked to repaint after {delay:?}: repainting at the \
              display refresh rate makes the client area flash black"
+        );
+    }
+
+    #[test]
+    fn a_one_shot_chord_keeps_the_interface_layout_stable() {
+        let mut harness = Harness::new();
+        harness.make_ready();
+        assert_eq!(harness.app.control, ControlPhase::Live);
+
+        let chord = kvm_core::shortcut::Chord::new(
+            kvm_core::protocol::modifier::LEFT_ALT,
+            [0x2B], // Alt+Tab
+        );
+        harness
+            .app
+            .run_plan(SendPlan::press_release("Alt+Tab", chord.payload()));
+        assert!(harness.app.task.running);
+        assert!(
+            !harness.app.task.shows_progress(),
+            "a 100 ms chord must not swap the panel into its progress layout"
+        );
+        harness.frame(Vec::new());
+        assert_eq!(
+            harness.app.control,
+            ControlPhase::Live,
+            "a chord must not flash the paused 'task' phase"
+        );
+
+        let _ = harness.sent_keyboards();
+        harness.frame(vec![key_event(Key::A, true)]);
+        assert!(
+            harness.sent_keyboards().is_empty(),
+            "a local key leaked while a chord was running"
+        );
+
+        harness.push(PlatformEvent::TaskFinished(TaskOutcome::Completed {
+            sent: 1,
+            total: 1,
+        }));
+        harness.frame(Vec::new());
+        assert!(!harness.app.task.running);
+        assert!(
+            harness.app.task.last_message.is_none(),
+            "a finished chord must not grow the Shortcuts card with a status line"
+        );
+    }
+
+    #[test]
+    fn a_long_typing_task_keeps_the_progress_interface() {
+        let mut harness = Harness::new();
+        harness.make_ready();
+        let plan = SendPlan::typing("abcdefghij").expect("plan");
+        assert!(plan.duration() >= TASK_PROGRESS_MIN_DURATION);
+        harness.app.run_plan(plan);
+        assert!(harness.app.task.shows_progress());
+        harness.frame(Vec::new());
+        assert_eq!(
+            harness.app.control,
+            ControlPhase::Paused(PauseReason::Task),
+            "a long task still pauses control visibly"
         );
     }
 
