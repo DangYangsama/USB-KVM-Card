@@ -2,8 +2,8 @@
 
 use egui::{Context, CornerRadius, FontId, RichText, Stroke, Ui, Vec2};
 use kvm_core::config::{
-    Config, MigrationReport, MouseModePref, ReleaseKey, ThemePref, VideoFormatPref, VideoPrefs,
-    MAX_PRESETS, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN, RELATIVE_SENSITIVITY_MAX,
+    Config, LanguagePref, MigrationReport, MouseModePref, ReleaseKey, ThemePref, VideoFormatPref,
+    VideoPrefs, MAX_PRESETS, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN, RELATIVE_SENSITIVITY_MAX,
     RELATIVE_SENSITIVITY_MIN,
 };
 use kvm_core::plan::{PlanPlayer, SendPlan, MAX_TEXT_CHARS, SLOW_TEXT_KEY_GAP, SLOW_TEXT_KEY_HOLD};
@@ -16,6 +16,7 @@ use kvm_core::{
 
 use crate::app::KvmApp;
 use crate::commands::PlatformCommand;
+use crate::i18n::Lang;
 use crate::input::{self, modifier_mask};
 use crate::state::{Tone, VideoDevice};
 use crate::theme::{Palette, Theme};
@@ -63,16 +64,16 @@ impl Dialog {
         }
     }
 
-    pub fn title(&self) -> &'static str {
+    pub fn title(&self, l: Lang) -> &'static str {
         match self {
             Self::None => "",
-            Self::Settings(_) => "Settings",
-            Self::TextInput(_) => "Send text",
-            Self::CustomChord(_) => "Custom chord",
-            Self::UsbSwitch { .. } => "USB data switch",
-            Self::Leds => "Keyboard LEDs",
-            Self::ImportReport(_) => "Configuration imported",
-            Self::ConfirmMcuReset => "Reboot MCU",
+            Self::Settings(_) => l.t("Settings"),
+            Self::TextInput(_) => l.t("Send text"),
+            Self::CustomChord(_) => l.t("Custom chord"),
+            Self::UsbSwitch { .. } => l.t("USB data switch"),
+            Self::Leds => l.t("Keyboard LEDs"),
+            Self::ImportReport(_) => l.t("Configuration imported"),
+            Self::ConfirmMcuReset => l.t("Reboot MCU"),
         }
     }
 }
@@ -136,10 +137,10 @@ impl TextInputState {
 }
 
 /// Caps Lock on the target silently inverts every letter typed here, so warn above the text box.
-fn caps_lock_warning(led: Option<kvm_core::protocol::LedState>) -> Option<&'static str> {
+fn caps_lock_warning(led: Option<kvm_core::protocol::LedState>, l: Lang) -> Option<&'static str> {
     let led = led?;
     led.caps_lock().then_some(
-        "Caps Lock is ON in the controlled computer: typed letters will arrive in upper case.",
+        l.t("Caps Lock is ON in the controlled computer: typed letters will arrive in upper case."),
     )
 }
 
@@ -185,13 +186,19 @@ impl KvmApp {
                 ui.set_min_width(480.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(dialog.title())
+                        RichText::new(dialog.title(self.lang()))
                             .font(egui::FontId::new(17.0, Theme::display_family()))
                             .color(palette.text),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::icon_button(ui, &self.theme, Icon::Close, "Close", false)
-                            .clicked()
+                        if widgets::icon_button(
+                            ui,
+                            &self.theme,
+                            Icon::Close,
+                            self.t("Close"),
+                            false,
+                        )
+                        .clicked()
                         {
                             close = true;
                         }
@@ -272,7 +279,7 @@ impl KvmApp {
             .max_height(470.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                widgets::section_heading(ui, &theme, "Video", None);
+                widgets::section_heading(ui, &theme, self.t("Video"), None);
                 egui::Frame::NONE
                     .fill(palette.surface)
                     .stroke(egui::Stroke::new(1.0, palette.border_soft))
@@ -280,13 +287,13 @@ impl KvmApp {
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Device").color(palette.text_muted));
+                            ui.label(RichText::new(self.t("Device")).color(palette.text_muted));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let current = current_device
                                         .clone()
-                                        .unwrap_or_else(|| "Not selected".to_string());
+                                        .unwrap_or_else(|| self.t("Not selected").to_string());
                                     egui::ComboBox::from_id_salt("settings-device")
                                         .selected_text(RichText::new(current).color(palette.text))
                                         .width(280.0)
@@ -319,8 +326,10 @@ impl KvmApp {
                                             }
                                             if devices.is_empty() {
                                                 ui.label(
-                                                    RichText::new("No capture device found")
-                                                        .color(palette.text_dim),
+                                                    RichText::new(
+                                                        self.t("No capture device found"),
+                                                    )
+                                                    .color(palette.text_dim),
                                                 );
                                             }
                                         });
@@ -338,11 +347,11 @@ impl KvmApp {
                                 .map(|device| device.index)
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Mode").color(palette.text_muted));
+                            ui.label(RichText::new(self.t("Mode")).color(palette.text_muted));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let label = mode_label(&state.draft.video);
+                                    let label = mode_label(&state.draft.video, self.lang());
                                     egui::ComboBox::from_id_salt("settings-mode")
                                         .selected_text(RichText::new(label).color(palette.text))
                                         .width(268.0)
@@ -350,7 +359,10 @@ impl KvmApp {
                                             let highest = state.draft.video.width == 0
                                                 || state.draft.video.height == 0;
                                             if ui
-                                                .selectable_label(highest, "Highest available")
+                                                .selectable_label(
+                                                    highest,
+                                                    self.t("Highest available"),
+                                                )
                                                 .clicked()
                                             {
                                                 state.draft.video.width = 0;
@@ -375,11 +387,11 @@ impl KvmApp {
                                                 let note = if modes_pending
                                                     && modes_device == selected_index
                                                 {
-                                                    "Reading the device's modes…"
+                                                    self.t("Reading the device's modes…")
                                                 } else if selected_index.is_some() {
-                                                    "This device reported no modes"
+                                                    self.t("This device reported no modes")
                                                 } else {
-                                                    "Select a capture device first"
+                                                    self.t("Select a capture device first")
                                                 };
                                                 ui.label(
                                                     RichText::new(note)
@@ -393,7 +405,7 @@ impl KvmApp {
                         });
                         if modes_device != selected_index && !modes.is_empty() {
                             ui.label(
-                                RichText::new("That mode list belongs to another device")
+                                RichText::new(self.t("That mode list belongs to another device"))
                                     .font(egui::FontId::proportional(10.5))
                                     .color(palette.text_dim),
                             );
@@ -402,7 +414,7 @@ impl KvmApp {
                             ui.add_space(2.0);
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("Running now")
+                                    RichText::new(self.t("Running now"))
                                         .font(egui::FontId::proportional(10.5))
                                         .color(palette.text_dim),
                                 );
@@ -426,7 +438,7 @@ impl KvmApp {
                         }
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Format").color(palette.text_muted));
+                            ui.label(RichText::new(self.t("Format")).color(palette.text_muted));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -434,7 +446,7 @@ impl KvmApp {
                                         if ui
                                             .selectable_label(
                                                 state.draft.video.format == format,
-                                                format.label(),
+                                                self.t(format.label()),
                                             )
                                             .clicked()
                                         {
@@ -446,7 +458,7 @@ impl KvmApp {
                         });
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Scaling").color(palette.text_muted));
+                            ui.label(RichText::new(self.t("Scaling")).color(palette.text_muted));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -454,7 +466,7 @@ impl KvmApp {
                                         if ui
                                             .selectable_label(
                                                 state.draft.video.display == mode,
-                                                mode.label(),
+                                                self.t(mode.label()),
                                             )
                                             .clicked()
                                         {
@@ -467,13 +479,14 @@ impl KvmApp {
                         ui.add_space(4.0);
                         ui.checkbox(
                             &mut state.draft.video.autoconnect,
-                            RichText::new("Open the camera on start").color(palette.text_muted),
+                            RichText::new(self.t("Connect the capture device on start"))
+                                .color(palette.text_muted),
                         );
                     });
 
                 ui.add_space(10.0);
 
-                widgets::section_heading(ui, &self.theme, "Control", None);
+                widgets::section_heading(ui, &self.theme, self.t("Control"), None);
                 egui::Frame::NONE
                     .fill(palette.surface)
                     .stroke(egui::Stroke::new(1.0, palette.border_soft))
@@ -481,19 +494,23 @@ impl KvmApp {
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Stop control key").color(palette.text_muted));
+                            ui.label(
+                                RichText::new(self.t("Stop control key")).color(palette.text_muted),
+                            );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     egui::ComboBox::from_id_salt("release-key")
-                                        .selected_text(state.draft.control.release_key.label())
+                                        .selected_text(
+                                            self.t(state.draft.control.release_key.label()),
+                                        )
                                         .width(160.0)
                                         .show_ui(ui, |ui| {
                                             for key in ReleaseKey::ALL {
                                                 if ui
                                                     .selectable_label(
                                                         state.draft.control.release_key == key,
-                                                        key.label(),
+                                                        self.t(key.label()),
                                                     )
                                                     .clicked()
                                                 {
@@ -506,21 +523,22 @@ impl KvmApp {
                         });
                         ui.checkbox(
                             &mut state.draft.control.start_control_on_connect,
-                            RichText::new("Start control when the video connects")
+                            RichText::new(self.t("Start control when the video connects"))
                                 .color(palette.text_muted),
                         );
                         ui.checkbox(
                             &mut state.draft.control.release_on_focus_loss,
-                            RichText::new("Release keys when the window loses focus")
+                            RichText::new(self.t("Release keys when the window loses focus"))
                                 .color(palette.text_muted),
                         );
                         ui.checkbox(
                             &mut state.draft.control.ignore_auto_repeat,
-                            RichText::new("Ignore OS auto repeat").color(palette.text_muted),
+                            RichText::new(self.t("Ignore OS auto repeat"))
+                                .color(palette.text_muted),
                         );
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Mouse mode").color(palette.text_muted));
+                            ui.label(RichText::new(self.t("Mouse mode")).color(palette.text_muted));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -528,7 +546,7 @@ impl KvmApp {
                                         if ui
                                             .selectable_label(
                                                 state.draft.control.mouse_mode == pref,
-                                                pref.label(),
+                                                self.t(pref.label()),
                                             )
                                             .clicked()
                                         {
@@ -540,7 +558,8 @@ impl KvmApp {
                         });
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Relative sensitivity").color(palette.text_muted),
+                                RichText::new(self.t("Relative sensitivity"))
+                                    .color(palette.text_muted),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -557,11 +576,11 @@ impl KvmApp {
                             );
                         });
                         ui.label(
-                            RichText::new(
+                            RichText::new(self.t(
                                 "Auto uses absolute coordinates on the desktop and switches to \
                                  a locked relative pointer when the target enters BIOS/UEFI Boot \
                                  protocol. Relative mode also works without video.",
-                            )
+                            ))
                             .font(egui::FontId::proportional(10.5))
                             .color(palette.text_dim),
                         );
@@ -570,20 +589,21 @@ impl KvmApp {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Controlled USB topology").color(palette.text_muted),
+                                RichText::new(self.t("Controlled USB topology"))
+                                    .color(palette.text_muted),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     egui::ComboBox::from_id_salt("mouse-topology")
-                                        .selected_text(state.topology.label())
+                                        .selected_text(self.t(state.topology.label()))
                                         .width(210.0)
                                         .show_ui(ui, |ui| {
                                             for topology in MouseTopology::ALL {
                                                 if ui
                                                     .selectable_label(
                                                         state.topology == topology,
-                                                        topology.label(),
+                                                        self.t(topology.label()),
                                                     )
                                                     .clicked()
                                                 {
@@ -597,13 +617,13 @@ impl KvmApp {
                         ui.checkbox(
                             &mut state.strict_boot_3byte,
                             RichText::new(
-                                "Boot mode sends exactly 3 bytes (legacy BIOS workaround)",
+                                self.t("Boot mode sends exactly 3 bytes (legacy BIOS workaround)"),
                             )
                             .color(palette.text_muted),
                         );
                         ui.checkbox(
                             &mut state.persist_topology,
-                            RichText::new("Remember the topology on the card")
+                            RichText::new(self.t("Remember the topology on the card"))
                                 .color(palette.text_muted),
                         );
                         ui.horizontal(|ui| {
@@ -613,15 +633,14 @@ impl KvmApp {
                             });
                             let needs_apply = current != Some(state.topology) || strict_differs;
                             let detail = if self.mouse_topology_busy {
-                                "re-enumerating the controlled USB…".to_string()
+                                self.t("re-enumerating the controlled USB…").to_string()
                             } else if let Some(status) = self.mouse_status {
-                                format!(
-                                    "Current: {} · target mouse {}",
-                                    status.topology.label(),
-                                    status.mouse_protocol.label()
+                                self.lang().current_target_mouse(
+                                    self.t(status.topology.label()),
+                                    self.t(status.mouse_protocol.label()),
                                 )
                             } else {
-                                "Current topology is unknown".to_string()
+                                self.t("Current topology is unknown").to_string()
                             };
                             ui.label(
                                 RichText::new(detail)
@@ -629,8 +648,12 @@ impl KvmApp {
                                     .color(palette.text_dim),
                             );
                             if needs_apply
-                                && widgets::secondary_button(ui, &self.theme, "Apply topology")
-                                    .clicked()
+                                && widgets::secondary_button(
+                                    ui,
+                                    &self.theme,
+                                    self.t("Apply topology"),
+                                )
+                                .clicked()
                             {
                                 let flags = MouseConfigFlags::for_set(
                                     state.strict_boot_3byte,
@@ -640,11 +663,11 @@ impl KvmApp {
                             }
                         });
                         ui.label(
-                            RichText::new(
+                            RichText::new(self.t(
                                 "Every key here is observed as a physical key, including the \
                                  right Ctrl key. Moving the pointer off the video also stops \
                                  forwarding.",
-                            )
+                            ))
                             .font(egui::FontId::proportional(10.5))
                             .color(palette.text_dim),
                         );
@@ -655,8 +678,8 @@ impl KvmApp {
                 widgets::section_heading(
                     ui,
                     &self.theme,
-                    "Shortcut presets",
-                    Some(&format!("{} slots", state.draft.presets.len())),
+                    self.t("Shortcut presets"),
+                    Some(&self.lang().slots(state.draft.presets.len())),
                 );
                 egui::Frame::NONE
                     .fill(palette.surface)
@@ -671,13 +694,13 @@ impl KvmApp {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut preset.name)
                                         .desired_width(150.0)
-                                        .hint_text("Name"),
+                                        .hint_text(self.t("Name")),
                                 );
                                 let capturing = state.capturing == Some(index);
                                 let label = if capturing {
-                                    "Press keys…".to_string()
+                                    self.t("Press keys…").to_string()
                                 } else {
-                                    preset.chord.label()
+                                    crate::i18n::chord_label(self.lang(), &preset.chord)
                                 };
                                 ui.label(
                                     RichText::new(label)
@@ -695,20 +718,21 @@ impl KvmApp {
                                             ui,
                                             &self.theme,
                                             Icon::Close,
-                                            "Delete this preset",
+                                            self.t("Delete this preset"),
                                             false,
                                         )
                                         .clicked()
                                         {
                                             remove_preset = Some(index);
                                         }
-                                        if small_button(ui, &self.theme, "Clear").clicked() {
+                                        if small_button(ui, &self.theme, self.t("Clear")).clicked()
+                                        {
                                             clear_preset = Some(index);
                                         }
                                         if ui
                                             .add(
                                                 egui::Button::new(
-                                                    RichText::new("Capture")
+                                                    RichText::new(self.t("Capture"))
                                                         .color(palette.text)
                                                         .small(),
                                                 )
@@ -746,7 +770,7 @@ impl KvmApp {
                                     ui.horizontal(|ui| {
                                         let name = state.draft.presets[index].name.clone();
                                         ui.label(
-                                            RichText::new(format!("Recording “{name}”"))
+                                            RichText::new(self.lang().recording(&name))
                                                 .font(egui::FontId::proportional(11.5))
                                                 .color(palette.text_muted),
                                         );
@@ -756,7 +780,7 @@ impl KvmApp {
                                                 if widgets::secondary_button(
                                                     ui,
                                                     &self.theme,
-                                                    "Done",
+                                                    self.t("Done"),
                                                 )
                                                 .clicked()
                                                 {
@@ -767,7 +791,12 @@ impl KvmApp {
                                     });
                                     if let Some(preset) = state.draft.presets.get_mut(index) {
                                         capture_chord_keys(ui, &mut preset.chord);
-                                        screen_key_pad(ui, &self.theme, &mut preset.chord);
+                                        screen_key_pad(
+                                            ui,
+                                            &self.theme,
+                                            &mut preset.chord,
+                                            self.lang(),
+                                        );
                                     }
                                 });
                         }
@@ -775,20 +804,26 @@ impl KvmApp {
                         ui.horizontal(|ui| {
                             let can_add = state.draft.presets.len() < MAX_PRESETS;
                             let add = egui::Button::new(
-                                RichText::new("Add preset").color(palette.text).small(),
+                                RichText::new(self.t("Add preset"))
+                                    .color(palette.text)
+                                    .small(),
                             )
                             .fill(palette.canvas)
                             .corner_radius(egui::CornerRadius::same(6));
                             if ui.add_enabled(can_add, add).clicked() {
                                 let number = state.draft.presets.len() + 1;
                                 state.draft.presets.push(Preset::new(
-                                    format!("Preset {number}"),
+                                    self.lang().preset(number),
                                     Chord::default(),
                                 ));
                                 state.capturing = Some(state.draft.presets.len() - 1);
                             }
-                            if widgets::secondary_button(ui, &self.theme, "Reset to defaults")
-                                .clicked()
+                            if widgets::secondary_button(
+                                ui,
+                                &self.theme,
+                                self.t("Reset to defaults"),
+                            )
+                            .clicked()
                             {
                                 state.draft.presets = kvm_core::shortcut::default_presets();
                                 state.capturing = None;
@@ -798,7 +833,7 @@ impl KvmApp {
 
                 ui.add_space(10.0);
 
-                widgets::section_heading(ui, &self.theme, "Interface", None);
+                widgets::section_heading(ui, &self.theme, self.t("Interface"), None);
                 egui::Frame::NONE
                     .fill(palette.surface)
                     .stroke(egui::Stroke::new(1.0, palette.border_soft))
@@ -806,7 +841,7 @@ impl KvmApp {
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Theme").color(palette.text_muted));
+                            ui.label(RichText::new(self.t("Theme")).color(palette.text_muted));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -814,7 +849,7 @@ impl KvmApp {
                                         if ui
                                             .selectable_label(
                                                 state.draft.interface.theme == theme,
-                                                theme.label(),
+                                                self.t(theme.label()),
                                             )
                                             .clicked()
                                         {
@@ -826,7 +861,30 @@ impl KvmApp {
                         });
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Panel width").color(palette.text_muted));
+                            ui.label(RichText::new(self.t("Language")).color(palette.text_muted));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    for language in LanguagePref::ALL.into_iter().rev() {
+                                        if ui
+                                            .selectable_label(
+                                                self.config.interface.language == language,
+                                                language.label(),
+                                            )
+                                            .clicked()
+                                        {
+                                            state.draft.interface.language = language;
+                                            self.set_language(language);
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(self.t("Panel width")).color(palette.text_muted),
+                            );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -842,7 +900,7 @@ impl KvmApp {
                         });
                         ui.checkbox(
                             &mut state.draft.interface.show_panel,
-                            RichText::new("Show control panel").color(palette.text_muted),
+                            RichText::new(self.t("Show control panel")).color(palette.text_muted),
                         );
                     });
             });
@@ -856,17 +914,17 @@ impl KvmApp {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Configuration file")
+                RichText::new(self.t("Configuration file"))
                     .color(palette.text_dim)
                     .size(11.0),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::secondary_button(ui, &self.theme, "Export JSON…").clicked() {
+                if widgets::secondary_button(ui, &self.theme, self.t("Export JSON…")).clicked() {
                     self.backend_send(PlatformCommand::ExportJsonConfig(Box::new(
                         state.draft.clone(),
                     )));
                 }
-                if widgets::secondary_button(ui, &self.theme, "Import JSON…").clicked() {
+                if widgets::secondary_button(ui, &self.theme, self.t("Import JSON…")).clicked() {
                     self.backend_send(PlatformCommand::ImportJsonConfig);
                     *close = true;
                 }
@@ -876,11 +934,11 @@ impl KvmApp {
         widgets::hairline(ui, &palette);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if widgets::secondary_button(ui, &self.theme, "Cancel").clicked() {
+            if widgets::secondary_button(ui, &self.theme, self.t("Cancel")).clicked() {
                 *close = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::primary_button(ui, &self.theme, "Apply").clicked() {
+                if widgets::primary_button(ui, &self.theme, self.t("Apply")).clicked() {
                     if let Err(error) = state.draft.validate() {
                         self.notify(Tone::Danger, error.to_string());
                     } else {
@@ -909,12 +967,12 @@ impl KvmApp {
                 self.connect_video(device);
             }
         }
-        self.notify(Tone::Success, "Settings applied");
+        self.notify(Tone::Success, self.t("Settings applied"));
     }
 
     fn text_input_body(&mut self, ui: &mut Ui, state: &mut TextInputState, close: &mut bool) {
         let palette = self.theme.palette;
-        if let Some(note) = caps_lock_warning(self.led) {
+        if let Some(note) = caps_lock_warning(self.led, self.lang()) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("!").color(palette.warning));
                 ui.label(
@@ -927,10 +985,10 @@ impl KvmApp {
             ui.add_space(6.0);
         }
         ui.label(
-            RichText::new(
+            RichText::new(self.t(
                 "Characters are typed on a US layout. Newlines send Enter; everything else is \
                  pre-checked before the first report is sent.",
-            )
+            ))
             .color(palette.text_muted)
             .size(12.0),
         );
@@ -940,7 +998,7 @@ impl KvmApp {
                 .desired_rows(8)
                 .desired_width(f32::INFINITY)
                 .font(egui::TextStyle::Monospace)
-                .hint_text("Text to type on the remote computer"),
+                .hint_text(self.t("Text to type on the remote computer")),
         );
         if response.changed() {
             state.refresh();
@@ -955,11 +1013,10 @@ impl KvmApp {
                 .map(|item| item.to_string())
                 .collect();
             ui.label(
-                RichText::new(format!(
-                    "{} character(s) cannot be typed: {}",
-                    state.unsupported.len(),
-                    preview.join(", ")
-                ))
+                RichText::new(
+                    self.lang()
+                        .untypable(state.unsupported.len(), &preview.join(", ")),
+                )
                 .color(palette.danger)
                 .size(12.0),
             );
@@ -967,13 +1024,13 @@ impl KvmApp {
             let count = text::normalized_chars(&state.text).len();
             if count > MAX_TEXT_CHARS {
                 ui.label(
-                    RichText::new(format!("{count} characters, the limit is {MAX_TEXT_CHARS}"))
+                    RichText::new(self.lang().too_long(count, MAX_TEXT_CHARS))
                         .color(palette.danger)
                         .size(12.0),
                 );
             } else {
                 ui.label(
-                    RichText::new(format!("{count} supported character(s)"))
+                    RichText::new(self.lang().supported_chars(count))
                         .color(palette.text_dim)
                         .size(12.0),
                 );
@@ -983,7 +1040,7 @@ impl KvmApp {
         ui.add_space(4.0);
         ui.checkbox(
             &mut state.slow,
-            RichText::new("Slow pace (for BIOS/UEFI and legacy systems)")
+            RichText::new(self.t("Slow pace (for BIOS/UEFI and legacy systems)"))
                 .color(palette.text_muted)
                 .size(12.0),
         );
@@ -1003,10 +1060,10 @@ impl KvmApp {
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if widgets::secondary_button(ui, &self.theme, "Paste").clicked() {
+            if widgets::secondary_button(ui, &self.theme, self.t("Paste")).clicked() {
                 self.backend_send(PlatformCommand::ReadClipboard);
             }
-            if widgets::secondary_button(ui, &self.theme, "Clear").clicked() {
+            if widgets::secondary_button(ui, &self.theme, self.t("Clear")).clicked() {
                 state.set_text(String::new());
             }
         });
@@ -1014,33 +1071,37 @@ impl KvmApp {
         widgets::hairline(ui, &palette);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if widgets::secondary_button(ui, &self.theme, "Close").clicked() {
+            if widgets::secondary_button(ui, &self.theme, self.t("Close")).clicked() {
                 *close = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let enabled = state.is_sendable() && !busy;
                 if busy {
-                    if widgets::danger_button(ui, &self.theme, "Cancel task").clicked() {
+                    if widgets::danger_button(ui, &self.theme, self.t("Cancel task")).clicked() {
                         self.cancel_task();
                     }
                 } else if ui
                     .add_enabled(
                         enabled,
-                        egui::Button::new(RichText::new("Send").color(egui::Color32::WHITE))
-                            .fill(if enabled {
-                                palette.accent
-                            } else {
-                                palette.surface_active
-                            })
-                            .corner_radius(egui::CornerRadius::same(8))
-                            .min_size(egui::vec2(92.0, 32.0)),
+                        egui::Button::new(
+                            RichText::new(self.t("Send")).color(egui::Color32::WHITE),
+                        )
+                        .fill(if enabled {
+                            palette.accent
+                        } else {
+                            palette.surface_active
+                        })
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .min_size(egui::vec2(92.0, 32.0)),
                     )
                     .clicked()
                 {
                     match state.plan() {
                         // Keep the dialog open: its progress bar and cancel button only exist while it is.
                         Ok(plan) => self.run_plan(plan),
-                        Err(error) => self.notify(Tone::Danger, error.to_string()),
+                        Err(error) => {
+                            self.notify(Tone::Danger, self.lang().text_plan_error(&error))
+                        }
                     }
                 }
             });
@@ -1052,16 +1113,16 @@ impl KvmApp {
     fn custom_chord_body(&mut self, ui: &mut Ui, state: &mut ChordState, close: &mut bool) {
         let palette = self.theme.palette;
         ui.label(
-            RichText::new(
+            RichText::new(self.t(
                 "Press the keys you want to send; modifiers are captured as modifiers. Use the \
                  key pad for combinations Windows would intercept. Esc clears the chord.",
-            )
+            ))
             .color(palette.text_muted)
             .size(12.0),
         );
         ui.add_space(10.0);
 
-        let chord_label = state.chord.label();
+        let chord_label = crate::i18n::chord_label(self.lang(), &state.chord);
         egui::Frame::NONE
             .fill(palette.canvas)
             .stroke(egui::Stroke::new(1.0, palette.border_soft))
@@ -1080,11 +1141,10 @@ impl KvmApp {
                             }),
                     );
                     ui.label(
-                        RichText::new(format!(
-                            "modifiers {:#04X} · {} key(s)",
-                            state.chord.modifiers,
-                            state.chord.keys.len()
-                        ))
+                        RichText::new(
+                            self.lang()
+                                .chord_modifiers(state.chord.modifiers, state.chord.keys.len()),
+                        )
                         .font(egui::FontId::monospace(11.0))
                         .color(palette.text_dim),
                     );
@@ -1093,11 +1153,11 @@ impl KvmApp {
 
         // Capture physical presses into the chord; the pad adds keys the host would intercept.
         capture_chord_keys(ui, &mut state.chord);
-        screen_key_pad(ui, &self.theme, &mut state.chord);
+        screen_key_pad(ui, &self.theme, &mut state.chord, self.lang());
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if widgets::secondary_button(ui, &self.theme, "Clear").clicked() {
+            if widgets::secondary_button(ui, &self.theme, self.t("Clear")).clicked() {
                 *state = ChordState::default();
             }
         });
@@ -1105,7 +1165,7 @@ impl KvmApp {
         widgets::hairline(ui, &palette);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if widgets::secondary_button(ui, &self.theme, "Close").clicked() {
+            if widgets::secondary_button(ui, &self.theme, self.t("Close")).clicked() {
                 *close = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1113,18 +1173,23 @@ impl KvmApp {
                 if ui
                     .add_enabled(
                         enabled,
-                        egui::Button::new(RichText::new("Send").color(egui::Color32::WHITE))
-                            .fill(if enabled {
-                                palette.accent
-                            } else {
-                                palette.surface_active
-                            })
-                            .corner_radius(egui::CornerRadius::same(8))
-                            .min_size(egui::vec2(92.0, 32.0)),
+                        egui::Button::new(
+                            RichText::new(self.t("Send")).color(egui::Color32::WHITE),
+                        )
+                        .fill(if enabled {
+                            palette.accent
+                        } else {
+                            palette.surface_active
+                        })
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .min_size(egui::vec2(92.0, 32.0)),
                     )
                     .clicked()
                 {
-                    let plan = SendPlan::press_release(state.chord.label(), state.chord.payload());
+                    let plan = SendPlan::press_release(
+                        crate::i18n::chord_label(self.lang(), &state.chord),
+                        state.chord.payload(),
+                    );
                     self.run_plan(plan);
                     *close = true;
                 }
@@ -1145,19 +1210,19 @@ impl KvmApp {
         }
         if self.usb.supported == Some(false) {
             ui.label(
-                RichText::new("This board has no USB data switch.")
+                RichText::new(self.t("This board has no USB data switch."))
                     .color(palette.warning)
                     .size(12.0),
             );
             ui.add_space(6.0);
         }
         ui.label(
-            RichText::new(
+            RichText::new(self.t(
                 "Switches the board's shared USB data port (for example a flash drive) between \
                  this computer (Host), the controlled one (Target), or neither. The emulated \
                  keyboard and mouse always stay connected to the controlled computer. The \
                  switch is confirmed with a follow-up query.",
-            )
+            ))
             .color(palette.text_muted)
             .size(12.0),
         );
@@ -1165,7 +1230,7 @@ impl KvmApp {
 
         if let Some(mode) = self.usb.mode {
             ui.label(
-                RichText::new(format!("Current: {}", mode.label()))
+                RichText::new(self.lang().current(self.t(mode.label())))
                     .color(palette.text_dim)
                     .size(11.0),
             );
@@ -1187,20 +1252,24 @@ impl KvmApp {
             ),
         ] {
             if ui
-                .selectable_label(*selected == Some(mode), mode.label())
+                .selectable_label(*selected == Some(mode), self.t(mode.label()))
                 .clicked()
             {
                 *selected = Some(mode);
             }
-            ui.label(RichText::new(hint).color(palette.text_dim).size(11.0));
+            ui.label(
+                RichText::new(self.t(hint))
+                    .color(palette.text_dim)
+                    .size(11.0),
+            );
             ui.add_space(4.0);
         }
 
         if selected.is_none() {
             let hint = if self.usb_query_pending {
-                "Reading the current mode…"
+                self.t("Reading the current mode…")
             } else {
-                "Select a mode"
+                self.t("Select a mode")
             };
             ui.label(RichText::new(hint).color(palette.text_dim).size(11.0));
         }
@@ -1209,7 +1278,7 @@ impl KvmApp {
         widgets::hairline(ui, &palette);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if widgets::secondary_button(ui, &self.theme, "Cancel").clicked() {
+            if widgets::secondary_button(ui, &self.theme, self.t("Cancel")).clicked() {
                 *close = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1219,7 +1288,7 @@ impl KvmApp {
                 let can_apply =
                     selected.is_some() && !self.usb.busy && self.usb.supported != Some(false);
                 ui.add_enabled_ui(can_apply, |ui| {
-                    if widgets::primary_button(ui, &self.theme, "Apply").clicked() {
+                    if widgets::primary_button(ui, &self.theme, self.t("Apply")).clicked() {
                         if let Some(mode) = *selected {
                             self.apply_usb_mode(mode);
                             *close = true;
@@ -1234,17 +1303,18 @@ impl KvmApp {
         let palette = self.theme.palette;
         let state = self.led.unwrap_or_default();
         ui.label(
-            RichText::new(
-                "Reported by the firmware, not by this computer; refreshed while this window is open.",
-            )
+            RichText::new(self.t(
+                "Reported by the firmware, not by this computer; refreshed while this window is \
+                 open.",
+            ))
             .color(palette.text_muted)
             .size(12.0),
         );
         ui.add_space(10.0);
         for (label, on) in [
-            ("Num Lock", state.num_lock()),
-            ("Caps Lock", state.caps_lock()),
-            ("Scroll Lock", state.scroll_lock()),
+            (self.t("Num Lock"), state.num_lock()),
+            (self.t("Caps Lock"), state.caps_lock()),
+            (self.t("Scroll Lock"), state.scroll_lock()),
         ] {
             ui.horizontal(|ui| {
                 let color = if on {
@@ -1258,7 +1328,7 @@ impl KvmApp {
                 ui.label(RichText::new(label).color(palette.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        RichText::new(if on { "ON" } else { "off" })
+                        RichText::new(if on { self.t("ON") } else { self.t("off") })
                             .font(egui::FontId::monospace(11.0))
                             .color(color),
                     );
@@ -1269,7 +1339,7 @@ impl KvmApp {
         widgets::hairline(ui, &palette);
         ui.add_space(6.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::primary_button(ui, &self.theme, "Close").clicked() {
+            if widgets::primary_button(ui, &self.theme, self.t("Close")).clicked() {
                 *close = true;
             }
         });
@@ -1278,10 +1348,10 @@ impl KvmApp {
     fn import_report_body(&mut self, ui: &mut Ui, state: &mut ImportReportState, close: &mut bool) {
         let palette = self.theme.palette;
         ui.label(
-            RichText::new(
+            RichText::new(self.t(
                 "The imported values are already applied and written to the new JSON \
                  configuration.",
-            )
+            ))
             .color(palette.text_muted)
             .size(12.0),
         );
@@ -1306,12 +1376,12 @@ impl KvmApp {
         widgets::hairline(ui, &palette);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if widgets::secondary_button(ui, &self.theme, "Open settings").clicked() {
+            if widgets::secondary_button(ui, &self.theme, self.t("Open settings")).clicked() {
                 self.dialog = Dialog::Settings(Box::new(SettingsState::new(&self.config)));
                 *close = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::primary_button(ui, &self.theme, "Done").clicked() {
+                if widgets::primary_button(ui, &self.theme, self.t("Done")).clicked() {
                     *close = true;
                 }
             });
@@ -1321,10 +1391,10 @@ impl KvmApp {
     fn confirm_mcu_body(&mut self, ui: &mut Ui, close: &mut bool) {
         let palette = self.theme.palette;
         ui.label(
-            RichText::new(
+            RichText::new(self.t(
                 "The MCU restarts and the control interface disappears for a moment. Remote \
                  control stops and every held key is released.",
-            )
+            ))
             .color(palette.text_muted)
             .size(12.0),
         );
@@ -1332,11 +1402,11 @@ impl KvmApp {
         widgets::hairline(ui, &palette);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if widgets::secondary_button(ui, &self.theme, "Cancel").clicked() {
+            if widgets::secondary_button(ui, &self.theme, self.t("Cancel")).clicked() {
                 *close = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::danger_button(ui, &self.theme, "Reboot MCU").clicked() {
+                if widgets::danger_button(ui, &self.theme, self.t("Reboot MCU")).clicked() {
                     self.reboot_mcu();
                     *close = true;
                 }
@@ -1350,9 +1420,9 @@ impl KvmApp {
     }
 }
 
-fn mode_label(video: &VideoPrefs) -> String {
+fn mode_label(video: &VideoPrefs, l: Lang) -> String {
     if video.width == 0 || video.height == 0 {
-        "Highest available".to_string()
+        l.t("Highest available").to_string()
     } else {
         format!("{}x{} @ {}fps", video.width, video.height, video.fps)
     }
@@ -1422,14 +1492,14 @@ const SCREEN_KEYS: [(&str, PhysicalKey); 19] = [
     ("F12", PhysicalKey::F12),
 ];
 
-fn screen_key_pad(ui: &mut Ui, theme: &Theme, chord: &mut Chord) {
+fn screen_key_pad(ui: &mut Ui, theme: &Theme, chord: &mut Chord, l: Lang) {
     let palette = theme.palette;
     ui.add_space(8.0);
     ui.label(
-        RichText::new(
+        RichText::new(l.t(
             "Click a key the host would intercept. The physical key for these combinations is \
              taken by Windows before this window sees it.",
-        )
+        ))
         .font(FontId::proportional(10.5))
         .color(palette.text_dim),
     );
@@ -1629,11 +1699,12 @@ mod tests {
 
     #[test]
     fn caps_lock_on_the_target_is_warned_about() {
-        assert!(caps_lock_warning(None).is_none());
+        assert!(caps_lock_warning(None, Lang::ENGLISH).is_none());
         let off = kvm_core::protocol::LedState::from_raw(0);
-        assert!(caps_lock_warning(Some(off)).is_none());
+        assert!(caps_lock_warning(Some(off), Lang::ENGLISH).is_none());
         let caps = kvm_core::protocol::LedState::from_raw(0b010);
-        assert!(caps_lock_warning(Some(caps)).is_some());
+        assert!(caps_lock_warning(Some(caps), Lang::ENGLISH).is_some());
+        assert!(caps_lock_warning(Some(caps), Lang::CHINESE).is_some());
     }
 
     #[test]

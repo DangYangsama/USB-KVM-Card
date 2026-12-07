@@ -147,6 +147,27 @@ impl ThemePref {
     }
 }
 
+/// Interface language; the first start is Chinese.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LanguagePref {
+    #[default]
+    Chinese,
+    English,
+}
+
+impl LanguagePref {
+    pub const ALL: [Self; 2] = [Self::Chinese, Self::English];
+
+    /// Autonym, shown in its own language so the choice stays readable.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Chinese => "中文",
+            Self::English => "English",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VideoPrefs {
@@ -203,9 +224,9 @@ impl Default for ControlPrefs {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct InterfacePrefs {
     pub theme: ThemePref,
+    pub language: LanguagePref,
     /// In logical points.
     pub panel_width: f32,
     pub show_panel: bool,
@@ -215,6 +236,7 @@ impl Default for InterfacePrefs {
     fn default() -> Self {
         Self {
             theme: ThemePref::Dark,
+            language: LanguagePref::Chinese,
             panel_width: PANEL_WIDTH_DEFAULT,
             show_panel: true,
         }
@@ -357,6 +379,32 @@ mod tests {
             config.control.relative_sensitivity,
             RELATIVE_SENSITIVITY_DEFAULT
         );
+    }
+
+    #[test]
+    fn the_interface_starts_in_chinese() {
+        assert_eq!(Config::default().interface.language, LanguagePref::Chinese);
+        assert_eq!(LanguagePref::default(), LanguagePref::Chinese);
+        assert_eq!(LanguagePref::Chinese.label(), "中文");
+        assert_eq!(LanguagePref::English.label(), "English");
+    }
+
+    #[test]
+    fn the_language_is_persisted_and_required() {
+        let mut config = Config::default();
+        config.interface.language = LanguagePref::English;
+        let text = config.to_json().expect("serialise");
+        assert!(text.contains("\"language\": \"english\""));
+        assert_eq!(
+            Config::from_json(&text).expect("parse").interface.language,
+            LanguagePref::English
+        );
+
+        let without_language = r#"{"schema_version":1,"interface":{"theme":"light","panel_width":296.0,"show_panel":true}}"#;
+        assert!(matches!(
+            Config::from_json(without_language),
+            Err(ConfigError::Json(_))
+        ));
     }
 
     #[test]

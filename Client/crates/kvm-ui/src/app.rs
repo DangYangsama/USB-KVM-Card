@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use egui::{Context, FontDefinitions, TextureHandle, TextureOptions, ViewportCommand};
-use kvm_core::config::{Config, MouseModePref};
+use kvm_core::config::{Config, LanguagePref, MouseModePref};
 use kvm_core::keyboard::KeyOutcome;
 use kvm_core::mouse::MouseButton;
 use kvm_core::protocol;
@@ -14,6 +14,7 @@ use kvm_core::{
 
 use crate::commands::{PlatformBackend, PlatformCommand, PlatformEvent, TaskOutcome, VideoFrame};
 use crate::dialogs::{Dialog, ImportReportState};
+use crate::i18n::Lang;
 use crate::input;
 use crate::state::{
     ControlPhase, FpsMeter, FrameStats, PauseReason, TaskState, Toast, Tone, UsbState, VideoDevice,
@@ -195,6 +196,15 @@ impl KvmApp {
     /// Read-only configuration, used by the desktop shell when saving.
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    pub fn lang(&self) -> Lang {
+        Lang::new(self.config.interface.language)
+    }
+
+    /// Translate one interface string into the current language.
+    pub(crate) fn t(&self, english: &'static str) -> &'static str {
+        self.lang().t(english)
     }
 
     pub fn wants_exit(&self) -> bool {
@@ -443,7 +453,7 @@ impl KvmApp {
                                 .map(|info| {
                                     format!("{} · {}", info.actual.resolution_label(), info.format)
                                 })
-                                .unwrap_or_else(|| "connected".to_string());
+                                .unwrap_or_else(|| self.t("connected").to_string());
                             self.video_info = info;
                             self.fps.reset();
                             self.frame = FrameStats::default();
@@ -451,12 +461,12 @@ impl KvmApp {
                                 self.control_enabled = true;
                             }
                             // Spell out the mode so a wrong (blurry) one is obvious instead of a bug.
-                            self.toast(Tone::Success, format!("Video: {summary}"));
+                            self.toast(Tone::Success, self.lang().video_line(&summary));
                         }
                         LinkState::Failed(message) => {
                             self.video_info = None;
                             self.texture = None;
-                            self.toast(Tone::Danger, format!("Video: {message}"));
+                            self.toast(Tone::Danger, self.lang().video_line(message));
                         }
                         _ => {
                             if self.video_info.is_some() {
@@ -511,7 +521,7 @@ impl KvmApp {
                         }
                         payloads.push(kvm_core::protocol::neutral_relative_mouse());
                         self.send_payloads(payloads);
-                        self.toast(Tone::Success, "Keyboard and mouse ready");
+                        self.toast(Tone::Success, self.t("Keyboard and mouse ready"));
                         self.reset_status_queries();
                         self.usb.error = None;
                         self.query_state_in_background();
@@ -520,7 +530,7 @@ impl KvmApp {
                         self.pause_status_queries();
                     }
                     if let LinkState::Failed(message) = &state {
-                        self.toast(Tone::Danger, format!("Keyboard/mouse: {message}"));
+                        self.toast(Tone::Danger, self.lang().keyboard_mouse_line(message));
                     }
                 }
                 PlatformEvent::Reply(reply) => match reply {
@@ -543,7 +553,8 @@ impl KvmApp {
                                 self.usb_request_deadline = None;
                                 self.toast(
                                     Tone::Warning,
-                                    "This board has no USB data switch (command 6 is not wired)",
+                                    self.t("This board has no USB data switch (command 6 is not \
+                                         wired)"),
                                 );
                             }
                             self.usb.error = None;
@@ -557,7 +568,7 @@ impl KvmApp {
                                 self.usb_retry_attempt = 0;
                                 self.toast(
                                     Tone::Success,
-                                    format!("USB path: {}", requested.label()),
+                                    self.lang().usb_path(self.t(requested.label())),
                                 );
                             }
                         } else {
@@ -581,15 +592,15 @@ impl KvmApp {
                                 self.mouse_config_deadline = None;
                                 self.mouse_topology_busy = false;
                                 let suffix = if status.configured {
-                                    "the target re-enumerated"
+                                    self.t("the target re-enumerated")
                                 } else {
-                                    "waiting for the target"
+                                    self.t("waiting for the target")
                                 };
                                 self.toast(
                                     Tone::Success,
-                                    format!(
-                                        "Controlled USB topology: {} ({suffix})",
-                                        status.topology.label()
+                                    self.lang().controlled_topology(
+                                        self.t(status.topology.label()),
+                                        suffix,
                                     ),
                                 );
                             }
@@ -609,8 +620,10 @@ impl KvmApp {
                                 self.mouse_config_unsupported = true;
                                 self.toast(
                                     Tone::Warning,
-                                    "This firmware cannot report mouse modes. Relative mode \
-                                     needs a firmware update; absolute control still works.",
+                                    self.t(
+                                        "This firmware cannot report mouse modes. Relative mode \
+                                         needs a firmware update; absolute control still works.",
+                                    ),
                                 );
                             }
                             self.mouse_refresh_at = Some(self.now + MOUSE_RETRY_INTERVAL);
@@ -626,7 +639,7 @@ impl KvmApp {
                             self.usb_request_deadline = None;
                             self.usb.error = Some(message.clone());
                             self.usb_retry_attempt = 0;
-                            self.toast(Tone::Warning, format!("USB switch failed: {message}"));
+                            self.toast(Tone::Warning, self.lang().usb_switch_failed(&message));
                         } else {
                             self.usb.error = Some(message.clone());
                             if self.usb_retry_attempt < USB_RETRY_DELAYS.len() {
@@ -654,10 +667,7 @@ impl KvmApp {
                     self.usb_query_pending = false;
                     self.mouse_query_pending = false;
                     self.queue_release_reports();
-                    self.toast(
-                        Tone::Danger,
-                        format!("Report not sent, control stopped: {message}"),
-                    );
+                    self.toast(Tone::Danger, self.lang().report_not_sent(&message));
                 }
                 PlatformEvent::TaskProgress { sent, total } => {
                     self.task.sent = sent;
@@ -672,18 +682,18 @@ impl KvmApp {
                             self.task.sent = *sent;
                             self.task.total = *total;
                             if shows_progress {
-                                self.task.last_message = Some(format!("Sent {sent}/{total}"));
+                                self.task.last_message = Some(self.lang().sent(*sent, *total));
                             }
-                            self.toast(Tone::Success, format!("Task finished ({sent}/{total})"));
+                            self.toast(Tone::Success, self.lang().task_finished(*sent, *total));
                         }
                         TaskOutcome::Cancelled { sent, total } => {
                             self.task.sent = *sent;
                             self.task.total = *total;
                             self.task.last_message =
-                                Some(format!("Cancelled after {sent}/{total}"));
+                                Some(self.lang().cancelled_after(*sent, *total));
                             self.toast(
                                 Tone::Warning,
-                                format!("Task cancelled after {sent}/{total}"),
+                                self.lang().task_cancelled_after(*sent, *total),
                             );
                         }
                         TaskOutcome::Failed {
@@ -694,7 +704,7 @@ impl KvmApp {
                             self.task.sent = *sent;
                             self.task.total = *total;
                             self.task.last_message = Some(message.clone());
-                            self.toast(Tone::Danger, format!("Task failed: {message}"));
+                            self.toast(Tone::Danger, self.lang().task_failed(message));
                         }
                     }
                 }
@@ -712,7 +722,7 @@ impl KvmApp {
                     // Saving is background and bulk; a toast per success would be noise.
                     Ok(()) => log::debug!("configuration saved"),
                     Err(message) => {
-                        self.toast(Tone::Danger, format!("Configuration not saved: {message}"))
+                        self.toast(Tone::Danger, self.lang().config_not_saved(&message))
                     }
                 },
                 PlatformEvent::Screenshot(result) => {
@@ -720,13 +730,13 @@ impl KvmApp {
                     match result {
                         Ok(path) => {
                             self.last_screenshot = Some(path.clone());
-                            self.toast(Tone::Success, format!("Saved {path}"));
+                            self.toast(Tone::Success, self.lang().saved(&path));
                         }
                         // A cancelled save dialog is not an error; no red toast.
                         Err(message) if message == "cancelled" => {
                             log::debug!("screenshot cancelled by the user")
                         }
-                        Err(message) => self.toast(Tone::Danger, format!("Screenshot: {message}")),
+                        Err(message) => self.toast(Tone::Danger, self.lang().screenshot(&message)),
                     }
                 }
                 PlatformEvent::Clipboard(text) => {
@@ -744,7 +754,7 @@ impl KvmApp {
                         if let Some(text) = text {
                             state.set_text(text);
                         } else {
-                            self.toast(Tone::Warning, "Clipboard is empty or unavailable");
+                            self.toast(Tone::Warning, self.t("Clipboard is empty or unavailable"));
                         }
                     }
                 }
@@ -874,12 +884,14 @@ impl KvmApp {
             match effective {
                 MouseMode::Relative => self.toast(
                     Tone::Accent,
-                    "Target uses the Boot mouse protocol: relative pointer enabled. The local \
-                     cursor is locked while controlling; press F12 to release it.",
+                    self.t(
+                        "Target uses the Boot mouse protocol: relative pointer enabled. The \
+                         local cursor is locked while controlling; press F12 to release it.",
+                    ),
                 ),
                 MouseMode::Absolute => self.toast(
                     Tone::Success,
-                    "Target uses the Report protocol: absolute pointer enabled.",
+                    self.t("Target uses the Report protocol: absolute pointer enabled."),
                 ),
             }
         }
@@ -949,7 +961,7 @@ impl KvmApp {
             if next.is_live() {
                 log::info!("remote control live");
             } else {
-                log::info!("remote control paused: {}", next.label());
+                log::info!("remote control paused: {}", next.label(Lang::ENGLISH));
             }
         }
     }
@@ -1071,7 +1083,7 @@ impl KvmApp {
                             KeyOutcome::Changed => payloads.push(self.keyboard.payload()),
                             KeyOutcome::RejectedFull => self.toast(
                                 Tone::Warning,
-                                "Six keys are already held; the new key was not sent",
+                                self.t("Six keys are already held; the new key was not sent"),
                             ),
                             _ => {}
                         }
@@ -1391,7 +1403,7 @@ impl KvmApp {
     /// One captured pixel per logical point; avoids fractional-scale blur.
     pub(crate) fn fit_window_to_video(&mut self, ctx: &Context) {
         let Some(info) = &self.video_info else {
-            self.toast(Tone::Warning, "No video device is connected");
+            self.toast(Tone::Warning, self.t("No video device is connected"));
             return;
         };
         let panel = self
@@ -1406,7 +1418,7 @@ impl KvmApp {
 
     pub(crate) fn request_screenshot(&mut self) {
         if self.texture.is_none() {
-            self.toast(Tone::Warning, "No video frame to capture yet");
+            self.toast(Tone::Warning, self.t("No video frame to capture yet"));
             return;
         }
         if self.screenshot_pending {
@@ -1475,7 +1487,10 @@ impl KvmApp {
         if effective == MouseMode::Relative && self.mouse_config_unsupported {
             self.toast(
                 Tone::Warning,
-                "This firmware has no relative mouse interface; update the firmware to use it",
+                self.t(
+                    "This firmware has no relative mouse interface; update the firmware to use \
+                     it",
+                ),
             );
             return;
         }
@@ -1483,14 +1498,14 @@ impl KvmApp {
             if effective == MouseMode::Relative && !status.supports_relative() {
                 self.toast(
                     Tone::Warning,
-                    "The controlled mouse has no relative interface in this topology",
+                    self.t("The controlled mouse has no relative interface in this topology"),
                 );
                 return;
             }
             if effective == MouseMode::Absolute && !status.supports_absolute() {
                 self.toast(
                     Tone::Warning,
-                    "The controlled mouse has no absolute interface in this topology",
+                    self.t("The controlled mouse has no absolute interface in this topology"),
                 );
                 return;
             }
@@ -1506,7 +1521,10 @@ impl KvmApp {
         flags: MouseConfigFlags,
     ) {
         if !self.hid_state.is_ready() {
-            self.toast(Tone::Warning, "Keyboard/mouse device is not connected");
+            self.toast(
+                Tone::Warning,
+                self.t("Keyboard/mouse device is not connected"),
+            );
             return;
         }
         if self.mouse_topology_busy {
@@ -1521,7 +1539,7 @@ impl KvmApp {
         ]));
         self.toast(
             Tone::Accent,
-            format!("Switching the controlled USB to {}", topology.label()),
+            self.lang().switching_usb(self.t(topology.label())),
         );
     }
 
@@ -1548,7 +1566,7 @@ impl KvmApp {
         let interrupted = self.usb_requested.is_some();
         self.reset_status_queries();
         if interrupted {
-            self.usb.error = Some("USB switch was not confirmed".to_string());
+            self.usb.error = Some(self.t("USB switch was not confirmed").to_string());
         }
     }
 
@@ -1594,7 +1612,10 @@ impl KvmApp {
             self.mouse_topology_busy = false;
             self.mouse_config_requested = None;
             self.mouse_config_deadline = None;
-            self.toast(Tone::Warning, "The mouse topology change was not confirmed");
+            self.toast(
+                Tone::Warning,
+                self.t("The mouse topology change was not confirmed"),
+            );
         }
         if self.usb_requested.is_some()
             && self
@@ -1604,8 +1625,8 @@ impl KvmApp {
             self.usb_requested = None;
             self.usb_request_deadline = None;
             self.usb.busy = false;
-            self.usb.error = Some("USB switch was not confirmed".to_string());
-            self.toast(Tone::Warning, "USB switch was not confirmed");
+            self.usb.error = Some(self.t("USB switch was not confirmed").to_string());
+            self.toast(Tone::Warning, self.t("USB switch was not confirmed"));
         }
     }
 
@@ -1646,13 +1667,16 @@ impl KvmApp {
 
     pub(crate) fn open_usb_switch(&mut self) {
         if !self.hid_state.is_ready() {
-            self.toast(Tone::Warning, "Keyboard/mouse device is not connected");
+            self.toast(
+                Tone::Warning,
+                self.t("Keyboard/mouse device is not connected"),
+            );
             return;
         }
         if self.usb.supported == Some(false) {
             self.toast(
                 Tone::Warning,
-                "This board has no USB data switch (command 6 is not wired)",
+                self.t("This board has no USB data switch (command 6 is not wired)"),
             );
             return;
         }
@@ -1682,16 +1706,19 @@ impl KvmApp {
         self.backend.send(PlatformCommand::McuReset);
         self.hid_state = LinkState::Connecting;
         self.control_enabled = false;
-        self.toast(Tone::Warning, "MCU reset requested; reconnecting…");
+        self.toast(Tone::Warning, self.t("MCU reset requested; reconnecting…"));
     }
 
     pub(crate) fn run_plan(&mut self, plan: SendPlan) {
         if !self.hid_state.is_ready() {
-            self.toast(Tone::Warning, "Keyboard/mouse device is not connected");
+            self.toast(
+                Tone::Warning,
+                self.t("Keyboard/mouse device is not connected"),
+            );
             return;
         }
         if self.task.running {
-            self.toast(Tone::Warning, "Another input task is still running");
+            self.toast(Tone::Warning, self.t("Another input task is still running"));
             return;
         }
         let show_progress = plan.duration() >= TASK_PROGRESS_MIN_DURATION;
@@ -1702,8 +1729,12 @@ impl KvmApp {
         }
         self.physical_modifiers = 0;
         self.send_payloads(payloads);
+        let label = match plan.kind() {
+            kvm_core::PlanKind::Text => self.lang().typing(plan.total_steps()),
+            kvm_core::PlanKind::Chord => plan.description().to_string(),
+        };
         self.task = TaskState {
-            label: plan.description().to_string(),
+            label,
             running: true,
             show_progress,
             sent: 0,
@@ -1736,6 +1767,26 @@ impl KvmApp {
     pub(crate) fn apply_theme(&mut self, ctx: &Context) {
         self.theme = Theme::new(self.config.interface.theme);
         theme::set_preference(ctx, self.config.interface.theme);
+    }
+
+    /// Switches the language immediately and persists it; an open settings draft follows.
+    pub(crate) fn set_language(&mut self, language: LanguagePref) {
+        if self.config.interface.language == language {
+            return;
+        }
+        self.config.interface.language = language;
+        if let Dialog::Settings(state) = &mut self.dialog {
+            state.draft.interface.language = language;
+        }
+        self.save_config();
+    }
+
+    pub(crate) fn toggle_language(&mut self) {
+        let next = match self.config.interface.language {
+            LanguagePref::Chinese => LanguagePref::English,
+            LanguagePref::English => LanguagePref::Chinese,
+        };
+        self.set_language(next);
     }
 
     pub(crate) fn backend_send(&mut self, command: PlatformCommand) {
@@ -3398,6 +3449,56 @@ mod interaction_tests {
     }
 
     #[test]
+    fn the_interface_starts_in_chinese_and_switches_language_immediately() {
+        let mut harness = Harness::new();
+        harness.frame(Vec::new());
+        assert_eq!(
+            harness.app.config().interface.language,
+            LanguagePref::Chinese
+        );
+        assert_eq!(harness.app.t("Settings"), "设置");
+
+        let _ = harness.commands();
+        harness.app.set_language(LanguagePref::English);
+        assert_eq!(
+            harness.app.config().interface.language,
+            LanguagePref::English
+        );
+        assert_eq!(harness.app.t("Settings"), "Settings");
+        assert!(
+            harness
+                .commands()
+                .iter()
+                .any(|command| matches!(command, PlatformCommand::SaveConfig(_))),
+            "the language choice was not persisted"
+        );
+
+        harness.app.set_language(LanguagePref::Chinese);
+        assert_eq!(harness.app.t("Settings"), "设置");
+    }
+
+    #[test]
+    fn switching_language_keeps_a_settings_draft_in_step() {
+        let mut harness = Harness::new();
+        harness.app.open_settings();
+        harness.app.set_language(LanguagePref::English);
+        match &harness.app.dialog {
+            Dialog::Settings(state) => {
+                assert_eq!(state.draft.interface.language, LanguagePref::English);
+            }
+            other => panic!("the settings dialog closed: {other:?}"),
+        }
+        // Applying the draft must not revert the language that is already in use.
+        harness.app.set_language(LanguagePref::Chinese);
+        match &harness.app.dialog {
+            Dialog::Settings(state) => {
+                assert_eq!(state.draft.interface.language, LanguagePref::Chinese);
+            }
+            other => panic!("the settings dialog closed: {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_usb_switch_toasts_only_the_confirmed_mode() {
         let mut harness = Harness::new();
         harness.make_ready();
@@ -3412,12 +3513,12 @@ mod interaction_tests {
             },
         )));
         harness.frame(Vec::new());
+        let stale = harness
+            .app
+            .lang()
+            .usb_path(harness.app.t(UsbSwitchMode::Controller.label()));
         assert!(
-            harness
-                .app
-                .toasts
-                .iter()
-                .all(|toast| toast.text != "USB path: Controller"),
+            harness.app.toasts.iter().all(|toast| toast.text != stale),
             "a stale reply was reported as the switch result"
         );
         assert!(harness.app.usb.busy, "the switch should still be pending");
@@ -3430,12 +3531,16 @@ mod interaction_tests {
             },
         )));
         harness.frame(Vec::new());
+        let confirmed = harness
+            .app
+            .lang()
+            .usb_path(harness.app.t(UsbSwitchMode::Controlled.label()));
         assert!(
             harness
                 .app
                 .toasts
                 .iter()
-                .any(|toast| toast.text == "USB path: Controlled"),
+                .any(|toast| toast.text == confirmed),
             "the confirmed mode was not reported"
         );
         assert!(!harness.app.usb.busy);

@@ -41,7 +41,7 @@ impl KvmApp {
                                 .color(palette.text),
                         );
                         ui.label(
-                            RichText::new("USB KVM control")
+                            RichText::new(self.t("USB KVM control"))
                                 .font(FontId::proportional(10.5))
                                 .color(palette.text_dim),
                         );
@@ -64,7 +64,7 @@ impl KvmApp {
                             } else {
                                 Icon::Fullscreen
                             },
-                            "Full screen (F11)",
+                            self.t("Full screen (F11)"),
                             self.fullscreen,
                         )
                         .clicked()
@@ -72,8 +72,36 @@ impl KvmApp {
                             let ctx = ui.ctx().clone();
                             self.toggle_fullscreen(&ctx);
                         }
-                        if widgets::icon_button(ui, &theme, Icon::Settings, "Settings", false)
-                            .clicked()
+                        // Shows the language a click would switch to.
+                        let language_label = match self.config.interface.language {
+                            kvm_core::config::LanguagePref::Chinese => "EN",
+                            kvm_core::config::LanguagePref::English => "中",
+                        };
+                        let language_button = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(language_label)
+                                        .font(FontId::proportional(11.5))
+                                        .strong()
+                                        .color(palette.text),
+                                )
+                                .fill(palette.surface)
+                                .stroke(Stroke::new(1.0, palette.border_soft))
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(Vec2::splat(32.0)),
+                            )
+                            .on_hover_text(self.t("Switch language"));
+                        if language_button.clicked() {
+                            self.toggle_language();
+                        }
+                        if widgets::icon_button(
+                            ui,
+                            &theme,
+                            Icon::Settings,
+                            self.t("Settings"),
+                            false,
+                        )
+                        .clicked()
                         {
                             self.open_settings();
                         }
@@ -81,7 +109,7 @@ impl KvmApp {
                             ui,
                             &theme,
                             Icon::PanelRight,
-                            "Show or hide the control panel",
+                            self.t("Show or hide the control panel"),
                             self.config.interface.show_panel,
                         )
                         .clicked()
@@ -95,7 +123,7 @@ impl KvmApp {
                                 ui,
                                 &theme,
                                 Icon::Camera,
-                                "Save a screenshot of the video",
+                                self.t("Save a screenshot of the video"),
                                 false,
                             )
                             .clicked()
@@ -126,7 +154,7 @@ impl KvmApp {
         let label = self
             .active_device_name()
             .map(|name| truncate(name, 26))
-            .unwrap_or_else(|| "No video device".to_string());
+            .unwrap_or_else(|| self.t("No video device").to_string());
         let trigger = menu_trigger(ui, &self.theme, Some(Icon::Monitor), &label, connected);
         egui::Popup::menu(&trigger).show(|ui| self.video_menu_content(ui));
     }
@@ -136,13 +164,13 @@ impl KvmApp {
         {
             ui.set_min_width(260.0);
             ui.label(
-                RichText::new("CAPTURE DEVICE")
+                RichText::new(self.t("CAPTURE DEVICE"))
                     .font(FontId::proportional(10.0))
                     .color(palette.text_dim),
             );
             if self.video_devices.is_empty() {
                 ui.label(
-                    RichText::new("No capture device found")
+                    RichText::new(self.t("No capture device found"))
                         .color(palette.text_dim)
                         .size(12.0),
                 );
@@ -161,14 +189,14 @@ impl KvmApp {
             }
             ui.add_space(4.0);
             ui.separator();
-            if ui.button("Refresh device list").clicked() {
+            if ui.button(self.t("Refresh device list")).clicked() {
                 self.refresh_devices();
                 ui.close();
             }
             if ui
                 .add_enabled(
                     self.video_state.is_ready(),
-                    egui::Button::new("Disconnect video"),
+                    egui::Button::new(self.t("Disconnect video")),
                 )
                 .clicked()
             {
@@ -178,7 +206,7 @@ impl KvmApp {
             if ui
                 .add_enabled(
                     self.video_info.is_some(),
-                    egui::Button::new("Resize window to the video (1:1)"),
+                    egui::Button::new(self.t("Resize window to the video (1:1)")),
                 )
                 .clicked()
             {
@@ -189,7 +217,13 @@ impl KvmApp {
     }
 
     fn controls_menu(&mut self, ui: &mut egui::Ui) {
-        let trigger = menu_trigger(ui, &self.theme, Some(Icon::Keyboard), "Controls", false);
+        let trigger = menu_trigger(
+            ui,
+            &self.theme,
+            Some(Icon::Keyboard),
+            self.t("Controls"),
+            false,
+        );
         egui::Popup::menu(&trigger).show(|ui| {
             ui.set_min_width(232.0);
             let hid_ready = self.hid_state.is_ready();
@@ -197,7 +231,7 @@ impl KvmApp {
             if ui
                 .add_enabled(
                     hid_ready && !controlling,
-                    egui::Button::new("Start remote control"),
+                    egui::Button::new(self.t("Start remote control")),
                 )
                 .clicked()
             {
@@ -205,56 +239,59 @@ impl KvmApp {
                 ui.close();
             }
             if ui
-                .add_enabled(controlling, egui::Button::new("Stop remote control"))
+                .add_enabled(
+                    controlling,
+                    egui::Button::new(self.t("Stop remote control")),
+                )
                 .clicked()
             {
                 self.stop_control();
                 ui.close();
             }
             ui.separator();
-            if ui.button("Custom chord…").clicked() {
+            if ui.button(self.t("Custom chord…")).clicked() {
                 self.dialog = Dialog::CustomChord(Box::<ChordState>::default());
                 ui.close();
             }
-            if ui.button("Send text…").clicked() {
+            if ui.button(self.t("Send text…")).clicked() {
                 self.open_text_input();
                 ui.close();
             }
             ui.separator();
             if ui
-                .add_enabled(hid_ready, egui::Button::new("Keyboard LEDs…"))
+                .add_enabled(hid_ready, egui::Button::new(self.t("Keyboard LEDs…")))
                 .clicked()
             {
                 self.open_led_dialog();
                 ui.close();
             }
             if ui
-                .add_enabled(hid_ready, egui::Button::new("USB data switch…"))
+                .add_enabled(hid_ready, egui::Button::new(self.t("USB data switch…")))
                 .clicked()
             {
                 self.open_usb_switch();
                 ui.close();
             }
             ui.separator();
-            if ui.button("Reload keyboard / mouse").clicked() {
+            if ui.button(self.t("Reload keyboard / mouse")).clicked() {
                 self.reconnect_hid();
                 ui.close();
             }
             if ui
-                .add_enabled(hid_ready, egui::Button::new("Release all keys"))
+                .add_enabled(hid_ready, egui::Button::new(self.t("Release all keys")))
                 .clicked()
             {
                 self.release_all_keys();
                 ui.close();
             }
             ui.separator();
-            if ui.button("Reboot MCU…").clicked() {
+            if ui.button(self.t("Reboot MCU…")).clicked() {
                 self.dialog = Dialog::ConfirmMcuReset;
                 ui.close();
             }
-            ui.menu_button("Local tools", |ui| {
+            ui.menu_button(self.t("Local tools"), |ui| {
                 for tool in SystemTool::ALL {
-                    if ui.button(tool.label()).clicked() {
+                    if ui.button(self.t(tool.label())).clicked() {
                         self.backend_send(PlatformCommand::OpenSystemTool(tool));
                         ui.close();
                     }
@@ -265,7 +302,7 @@ impl KvmApp {
 
     pub(crate) fn release_all_keys(&mut self) {
         self.row_release_all();
-        self.notify_ok("All keys released");
+        self.notify_ok(self.t("All keys released"));
     }
 
     pub(crate) fn draw_panel(&mut self, ui: &mut egui::Ui) {
@@ -331,10 +368,10 @@ impl KvmApp {
         crate::theme::card_frame(&palette).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let (tone, headline) = match self.control {
-                ControlPhase::Live => (Tone::Success, "Controlling".to_string()),
-                ControlPhase::Off => (Tone::Neutral, "Not controlling".to_string()),
+                ControlPhase::Live => (Tone::Success, self.t("Controlling").to_string()),
+                ControlPhase::Off => (Tone::Neutral, self.t("Not controlling").to_string()),
                 ControlPhase::Paused(reason) => {
-                    (Tone::Warning, format!("Paused · {}", reason.label()))
+                    (Tone::Warning, self.lang().paused(reason.label(self.lang())))
                 }
             };
             ui.horizontal(|ui| {
@@ -354,39 +391,36 @@ impl KvmApp {
                         .control
                         .release_key
                         .physical_key()
-                        .map(|key| {
-                            format!(
-                                "Relative pointer, cursor locked · press {} to release",
-                                key.label()
-                            )
-                        })
-                        .unwrap_or_else(|| "Relative pointer, cursor locked".to_string())
+                        .map(|key| self.lang().relative_locked_release(self.t(key.label())))
+                        .unwrap_or_else(|| self.t("Relative pointer, cursor locked").to_string())
                 } else {
                     self.config
                         .control
                         .release_key
                         .physical_key()
-                        .map(|key| format!("Press {} to release the mouse", key.label()))
-                        .unwrap_or_else(|| "Use the stop button to release".to_string())
+                        .map(|key| self.lang().press_key_to_release(self.t(key.label())))
+                        .unwrap_or_else(|| self.t("Use the stop button to release").to_string())
                 }
             } else {
                 match self.control {
-                    ControlPhase::Live => "Controlling".to_string(),
-                    ControlPhase::Off => "Start control to forward keyboard and mouse".to_string(),
+                    ControlPhase::Live => self.t("Controlling").to_string(),
+                    ControlPhase::Off => self
+                        .t("Start control to forward keyboard and mouse")
+                        .to_string(),
                     ControlPhase::Paused(PauseReason::Task) => {
-                        "An input task owns the keyboard".to_string()
+                        self.t("An input task owns the keyboard").to_string()
                     }
                     ControlPhase::Paused(PauseReason::LocalInput) => {
-                        "A dialog is taking local input".to_string()
+                        self.t("A dialog is taking local input").to_string()
                     }
                     ControlPhase::Paused(PauseReason::FocusLost) => {
-                        "Bring this window to the front".to_string()
+                        self.t("Bring this window to the front").to_string()
                     }
                     ControlPhase::Paused(PauseReason::NoVideo) => {
-                        "Connect a video device first".to_string()
+                        self.t("Connect a video device first").to_string()
                     }
                     ControlPhase::Paused(PauseReason::DeviceError) => {
-                        "Keyboard/mouse device is not ready".to_string()
+                        self.t("Keyboard/mouse device is not ready").to_string()
                     }
                 }
             };
@@ -398,28 +432,27 @@ impl KvmApp {
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Mouse").color(palette.text_muted));
+                ui.label(RichText::new(self.t("Mouse")).color(palette.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     egui::ComboBox::from_id_salt("panel-mouse-mode")
-                        .selected_text(self.config.control.mouse_mode.label())
+                        .selected_text(self.t(self.config.control.mouse_mode.label()))
                         .width(112.0)
                         .show_ui(ui, |ui| {
                             for pref in MouseModePref::ALL {
                                 let response = ui
                                     .selectable_label(
                                         self.config.control.mouse_mode == pref,
-                                        pref.label(),
+                                        self.t(pref.label()),
                                     )
                                     .on_hover_text(match pref {
                                         MouseModePref::Auto => {
-                                            "Absolute on the desktop, relative in BIOS/UEFI"
+                                            self.t("Absolute on the desktop, relative in BIOS/UEFI")
                                         }
                                         MouseModePref::Absolute => {
-                                            "Report-protocol absolute pointer"
+                                            self.t("Report-protocol absolute pointer")
                                         }
-                                        MouseModePref::Relative => {
-                                            "Boot/Report relative pointer with a locked cursor"
-                                        }
+                                        MouseModePref::Relative => self
+                                            .t("Boot/Report relative pointer with a locked cursor"),
                                     });
                                 if response.clicked() {
                                     self.set_mouse_mode_pref(pref);
@@ -429,25 +462,23 @@ impl KvmApp {
                 });
             });
             let detail = if self.mouse_topology_busy {
-                "switching the controlled USB topology…".to_string()
+                self.t("switching the controlled USB topology…").to_string()
             } else if self.mouse_config_unsupported {
-                "absolute only · this firmware has no relative mode".to_string()
+                self.t("absolute only · this firmware has no relative mode")
+                    .to_string()
             } else if let Some(status) = self.mouse_status {
-                format!(
-                    "{} · target {} protocol · {}",
-                    self.effective_mouse_mode().label(),
-                    status.mouse_protocol.label(),
+                self.lang().mouse_detail(
+                    self.t(self.effective_mouse_mode().label()),
+                    self.t(status.mouse_protocol.label()),
                     if status.configured {
-                        "target USB ready"
+                        self.t("target USB ready")
                     } else {
-                        "target USB not configured"
-                    }
+                        self.t("target USB not configured")
+                    },
                 )
             } else {
-                format!(
-                    "{} · firmware state unknown",
-                    self.effective_mouse_mode().label()
-                )
+                self.lang()
+                    .mouse_detail_unknown(self.t(self.effective_mouse_mode().label()))
             };
             ui.label(
                 RichText::new(detail)
@@ -469,7 +500,7 @@ impl KvmApp {
                         .desired_width(ui.available_width()),
                 );
                 ui.add_space(6.0);
-                if widgets::secondary_button(ui, &theme, "Cancel task").clicked() {
+                if widgets::secondary_button(ui, &theme, self.t("Cancel task")).clicked() {
                     self.cancel_task();
                 }
                 return;
@@ -480,12 +511,17 @@ impl KvmApp {
                 let can_start = self.hid_state.is_ready()
                     && (self.video_state.is_ready() || self.relative_pointer())
                     && !self.control.is_live();
-                let start = action_button(ui, &theme, "Start control", can_start, true);
+                let start = action_button(ui, &theme, self.t("Start control"), can_start, true);
                 if start.clicked() {
                     self.start_control();
                 }
-                let stop =
-                    action_button(ui, &theme, "Stop", self.control != ControlPhase::Off, false);
+                let stop = action_button(
+                    ui,
+                    &theme,
+                    self.t("Stop"),
+                    self.control != ControlPhase::Off,
+                    false,
+                );
                 if stop.clicked() {
                     self.stop_control();
                 }
@@ -496,7 +532,9 @@ impl KvmApp {
                 kvm_core::LinkState::Failed(_) | kvm_core::LinkState::Disconnected
             ) {
                 ui.add_space(6.0);
-                if widgets::secondary_button(ui, &theme, "Reconnect keyboard / mouse").clicked() {
+                if widgets::secondary_button(ui, &theme, self.t("Reconnect keyboard / mouse"))
+                    .clicked()
+                {
                     self.reconnect_hid();
                 }
             }
@@ -509,11 +547,17 @@ impl KvmApp {
         let presets: Vec<(usize, String, String)> = self
             .config
             .usable_presets()
-            .map(|(index, preset)| (index, preset.name.clone(), preset.chord.label()))
+            .map(|(index, preset)| {
+                (
+                    index,
+                    preset.name.clone(),
+                    crate::i18n::chord_label(self.lang(), &preset.chord),
+                )
+            })
             .collect();
         crate::theme::card_frame(&palette).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::section_heading(ui, &theme, "Shortcuts", None);
+            widgets::section_heading(ui, &theme, self.t("Shortcuts"), None);
             ui.add_space(6.0);
             let enabled = self.hid_state.is_ready() && !self.task.shows_progress();
             let width = (ui.available_width() - 8.0) / 2.0;
@@ -541,7 +585,7 @@ impl KvmApp {
             ui.add_space(8.0);
             let half = (ui.available_width() - 8.0) / 2.0;
             ui.horizontal(|ui| {
-                let chord = egui::Button::new(RichText::new("Custom chord…").size(12.0))
+                let chord = egui::Button::new(RichText::new(self.t("Custom chord…")).size(12.0))
                     .fill(palette.canvas)
                     .stroke(Stroke::new(1.0, palette.border_soft))
                     .corner_radius(CornerRadius::same(8))
@@ -549,7 +593,7 @@ impl KvmApp {
                 if ui.add_enabled(enabled, chord).clicked() {
                     self.dialog = Dialog::CustomChord(Box::<ChordState>::default());
                 }
-                let text = egui::Button::new(RichText::new("Send text…").size(12.0))
+                let text = egui::Button::new(RichText::new(self.t("Send text…")).size(12.0))
                     .fill(palette.canvas)
                     .stroke(Stroke::new(1.0, palette.border_soft))
                     .corner_radius(CornerRadius::same(8))
@@ -574,7 +618,7 @@ impl KvmApp {
         let theme = self.theme;
         crate::theme::card_frame(&palette).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::section_heading(ui, &theme, "Keyboard LEDs", None);
+            widgets::section_heading(ui, &theme, self.t("Keyboard LEDs"), None);
             ui.add_space(6.0);
             let state = self.led.unwrap_or_default();
             ui.horizontal(|ui| {
@@ -590,9 +634,9 @@ impl KvmApp {
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(if self.led_query_pending {
-                        "Reading…"
+                        self.t("Reading…")
                     } else {
-                        "Not queried yet"
+                        self.t("Not queried yet")
                     })
                     .font(FontId::proportional(10.5))
                     .color(palette.text_dim),
@@ -606,7 +650,7 @@ impl KvmApp {
         let theme = self.theme;
         crate::theme::card_frame(&palette).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::section_heading(ui, &theme, "USB data switch", None);
+            widgets::section_heading(ui, &theme, self.t("USB data switch"), None);
             ui.add_space(6.0);
             let UsbState {
                 mode,
@@ -623,9 +667,9 @@ impl KvmApp {
                     UsbSwitchMode::Disconnected,
                 ] {
                     let label = match candidate {
-                        UsbSwitchMode::Controller => "Host",
-                        UsbSwitchMode::Controlled => "Target",
-                        UsbSwitchMode::Disconnected => "Off",
+                        UsbSwitchMode::Controller => self.t("Host"),
+                        UsbSwitchMode::Controlled => self.t("Target"),
+                        UsbSwitchMode::Disconnected => self.t("Off"),
                     };
                     let selected = mode == Some(candidate);
                     let button = egui::Button::new(RichText::new(label).size(11.5))
@@ -651,17 +695,17 @@ impl KvmApp {
             });
             ui.add_space(4.0);
             let note = if supported == Some(false) {
-                "This board has no USB switch".to_string()
+                self.t("This board has no USB switch").to_string()
             } else if let Some(error) = &error {
                 error.clone()
             } else if busy {
-                "Switching…".to_string()
+                self.t("Switching…").to_string()
             } else if mode.is_some() {
-                format!("Current: {}", current.label())
+                self.lang().current(self.t(current.label()))
             } else if self.usb_query_pending {
-                "Reading the current state…".to_string()
+                self.t("Reading the current state…").to_string()
             } else {
-                "Not queried yet".to_string()
+                self.t("Not queried yet").to_string()
             };
             ui.label(RichText::new(note).font(FontId::proportional(10.5)).color(
                 if supported == Some(false) || error.is_some() {
@@ -732,8 +776,8 @@ impl KvmApp {
                                 inner.center(),
                                 &self.theme,
                                 Icon::Monitor,
-                                "Opening video device",
-                                "The capture device is starting",
+                                self.t("Opening video device"),
+                                self.t("The capture device is starting"),
                             );
                         }
                         kvm_core::LinkState::Failed(message) => {
@@ -742,7 +786,7 @@ impl KvmApp {
                                 inner.center(),
                                 &self.theme,
                                 Icon::Monitor,
-                                "Video device error",
+                                self.t("Video device error"),
                                 message,
                             );
                         }
@@ -752,8 +796,8 @@ impl KvmApp {
                                 inner.center(),
                                 &self.theme,
                                 Icon::Monitor,
-                                "No video signal",
-                                "Choose a capture device to begin",
+                                self.t("No video signal"),
+                                self.t("Choose a capture device to begin"),
                             );
                             let button_rect = Rect::from_center_size(
                                 inner.center() + Vec2::new(0.0, 66.0),
@@ -762,7 +806,7 @@ impl KvmApp {
                             let response = ui.put(
                                 button_rect,
                                 egui::Button::new(
-                                    RichText::new("Choose capture device")
+                                    RichText::new(self.t("Choose capture device"))
                                         .font(FontId::proportional(12.5))
                                         .color(Color32::WHITE),
                                 )
@@ -780,9 +824,9 @@ impl KvmApp {
                 }
 
                 let (tone, label) = match self.control {
-                    ControlPhase::Live => (Tone::Success, "LIVE"),
-                    ControlPhase::Paused(reason) => (Tone::Warning, reason.label()),
-                    ControlPhase::Off => (Tone::Neutral, "CONTROL OFF"),
+                    ControlPhase::Live => (Tone::Success, self.t("LIVE")),
+                    ControlPhase::Paused(reason) => (Tone::Warning, reason.label(self.lang())),
+                    ControlPhase::Off => (Tone::Neutral, self.t("CONTROL OFF")),
                 };
                 let chip_color = palette.state_color(tone);
                 chip(
@@ -815,9 +859,9 @@ impl KvmApp {
 
                 if !self.control.is_live() {
                     let hint = if self.control_enabled {
-                        "Control paused".to_string()
+                        self.t("Control paused").to_string()
                     } else {
-                        "Click the video to start controlling".to_string()
+                        self.t("Click the video to start controlling").to_string()
                     };
                     chip(
                         &painter,
@@ -856,41 +900,38 @@ impl KvmApp {
                     let video_tone = Tone::for_link(&self.video_state);
                     let video_label = match &self.video_info {
                         Some(info) => truncate(&info.device, 22),
-                        None => "Video".to_string(),
+                        None => self.t("Video").to_string(),
                     };
-                    widgets::status_pill(ui, &palette, &video_label, video_tone).on_hover_text(
-                        match &self.video_state {
-                            kvm_core::LinkState::Failed(message) => message.as_str(),
-                            _ => self.video_state.label(),
-                        },
-                    );
+                    widgets::status_pill(ui, &palette, &video_label, video_tone)
+                        .on_hover_text(crate::i18n::link_state(self.lang(), &self.video_state));
                     ui.add_space(6.0);
                     let hid_tone = Tone::for_link(&self.hid_state);
-                    widgets::status_pill(ui, &palette, "Keyboard", hid_tone)
-                        .on_hover_text(self.hid_state.label());
+                    widgets::status_pill(ui, &palette, self.t("Keyboard"), hid_tone)
+                        .on_hover_text(crate::i18n::link_state(self.lang(), &self.hid_state));
                     ui.add_space(6.0);
                     let mouse_tone = if self.mouse_status.is_some() {
                         Tone::Accent
                     } else {
                         Tone::Neutral
                     };
-                    let mouse_label = format!("Mouse {}", self.effective_mouse_mode().label());
+                    let mouse_label = self
+                        .lang()
+                        .mouse_mode_chip(self.t(self.effective_mouse_mode().label()));
                     widgets::status_pill(ui, &palette, &mouse_label, mouse_tone).on_hover_text(
                         self.mouse_status
                             .map(|status| {
-                                format!(
-                                    "{} · {} · mouse {}, keyboard {}",
-                                    status.topology.label(),
+                                self.lang().mouse_status_tip(
+                                    self.t(status.topology.label()),
                                     if status.configured {
-                                        "configured"
+                                        self.t("configured")
                                     } else {
-                                        "waiting for the target"
+                                        self.t("waiting for the target")
                                     },
-                                    status.mouse_protocol.label(),
-                                    status.keyboard_protocol.label()
+                                    self.t(status.mouse_protocol.label()),
+                                    self.t(status.keyboard_protocol.label()),
                                 )
                             })
-                            .unwrap_or_else(|| "Firmware mouse state unknown".to_string()),
+                            .unwrap_or_else(|| self.t("Firmware mouse state unknown").to_string()),
                     );
                     ui.add_space(12.0);
                     vertical_divider(ui, &palette);
@@ -908,7 +949,8 @@ impl KvmApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(12.0);
                         if self.control != ControlPhase::Off
-                            && widgets::secondary_button(ui, &theme, "Stop control").clicked()
+                            && widgets::secondary_button(ui, &theme, self.t("Stop control"))
+                                .clicked()
                         {
                             self.stop_control();
                         }
@@ -1112,7 +1154,7 @@ impl KvmApp {
             return;
         };
         if preset.chord.is_empty() {
-            self.notify_warning("This preset has no chord yet");
+            self.notify_warning(self.t("This preset has no chord yet"));
             return;
         }
         let plan = kvm_core::SendPlan::press_release(preset.name.clone(), preset.chord.payload());

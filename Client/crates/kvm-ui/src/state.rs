@@ -2,6 +2,8 @@
 
 use kvm_core::{LinkState, UsbSwitchMode};
 
+use crate::i18n::Lang;
+
 pub const TOAST_LIFETIME: f64 = 4.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,14 +113,14 @@ pub enum PauseReason {
 }
 
 impl PauseReason {
-    pub const fn label(self) -> &'static str {
-        match self {
+    pub fn label(self, l: Lang) -> &'static str {
+        l.t(match self {
             Self::Task => "sending input task",
             Self::LocalInput => "local input",
             Self::FocusLost => "window unfocused",
             Self::NoVideo => "no video",
             Self::DeviceError => "device error",
-        }
+        })
     }
 }
 
@@ -135,11 +137,11 @@ impl ControlPhase {
         matches!(self, Self::Live)
     }
 
-    pub fn label(self) -> String {
+    pub fn label(self, l: Lang) -> String {
         match self {
-            Self::Off => "Not controlling".to_string(),
-            Self::Live => "Controlling".to_string(),
-            Self::Paused(reason) => format!("Paused · {}", reason.label()),
+            Self::Off => l.t("Not controlling").to_string(),
+            Self::Live => l.t("Controlling").to_string(),
+            Self::Paused(reason) => l.paused(reason.label(l)),
         }
     }
 }
@@ -239,11 +241,16 @@ mod tests {
 
     #[test]
     fn control_labels_are_human_readable() {
-        assert_eq!(ControlPhase::Off.label(), "Not controlling");
-        assert_eq!(ControlPhase::Live.label(), "Controlling");
+        assert_eq!(ControlPhase::Off.label(Lang::ENGLISH), "Not controlling");
+        assert_eq!(ControlPhase::Live.label(Lang::ENGLISH), "Controlling");
         assert_eq!(
-            ControlPhase::Paused(PauseReason::FocusLost).label(),
+            ControlPhase::Paused(PauseReason::FocusLost).label(Lang::ENGLISH),
             "Paused · window unfocused"
+        );
+        assert_eq!(ControlPhase::Off.label(Lang::CHINESE), "未在控制");
+        assert_eq!(
+            ControlPhase::Paused(PauseReason::FocusLost).label(Lang::CHINESE),
+            "已暂停 · 窗口未聚焦"
         );
     }
 

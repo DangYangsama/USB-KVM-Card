@@ -3,6 +3,7 @@
 pub mod app;
 pub mod commands;
 pub mod dialogs;
+pub mod i18n;
 pub mod input;
 pub mod state;
 pub mod theme;
@@ -14,6 +15,7 @@ pub use commands::{
     CapturedKey, NullBackend, PlatformBackend, PlatformCommand, PlatformEvent, SystemTool,
     TaskOutcome, VideoFrame,
 };
+pub use i18n::Lang;
 pub use state::{
     ControlPhase, FrameStats, PauseReason, TaskState, Tone, UsbState, VideoDevice, VideoInfo,
     VideoMode,

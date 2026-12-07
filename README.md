@@ -18,6 +18,7 @@
 - 预设快捷键、自定义组合键、文本输入（可选择适合 BIOS/UEFI 的慢速节奏）。
 - 查询键盘 LED（Num / Caps / Scroll）、切换 USB 数据通道、重启 MCU。
 - 深色 / 浅色主题，配置自动保存。
+- 界面支持简体中文与 English，首次启动为中文；工具栏的 **EN / 中** 按钮或 **设置 → 界面 → 语言** 可即时切换，选择会写入配置。
 
 **固件**
 
@@ -59,10 +60,11 @@ cargo run --release -p kvm-desktop
 
 1. 目标机 HDMI 输出接入 USB 采集卡，采集卡接入本机。
 2. CH582F 的控制端 USB 接入本机，被控端 USB 接入目标机。
-3. 启动客户端，在左上角选择采集设备；连接成功后点击 **Start control**。
+3. 启动客户端，在左上角选择采集设备；连接成功后点击 **开始控制**（Start control）。
 4. 移动鼠标、输入键盘即可操作目标机；按 `F12`（可在设置中修改）退出控制。
 5. 目标机进入 BIOS/UEFI 时，固件会上报 `SET_PROTOCOL(0)`，`Auto` 模式自动切换为相对指针并锁定本机光标；按 `F12` 释放。桌面环境下自动回到绝对坐标。
-6. 快捷键、文本发送与 USB 切换位于右侧面板和 **Controls** 菜单；鼠标模式与受控侧拓扑在右侧 **Mouse** 行和设置对话框中调整。
+6. 快捷键、文本发送与 USB 切换位于右侧面板和 **控制**（Controls）菜单；鼠标模式与受控侧拓扑在右侧 **鼠标**（Mouse）行和设置对话框中调整。
+7. 切换界面语言：点击右上角 **EN**（英文）或 **中**（中文）按钮，或在 **设置 → 界面 → 语言** 中选择；默认中文。
 
 ## 目录结构
 
@@ -118,6 +120,8 @@ cargo run --release -p kvm-desktop
 
 若文件无法解析，客户端会保留备份并使用默认配置。设置对话框中可导入 / 导出 JSON。
 
+界面语言保存在 `interface.language`，取值为 `"chinese"`（默认）或 `"english"`。也可以直接在界面中切换，无需手动编辑 JSON。
+
 ## 开发
 
 灯效主机测试（VS x64 开发者命令提示符，在仓库根目录执行；产物写入固件构建目录）：
@@ -140,8 +144,8 @@ cargo check -p kvm-core -p kvm-ui --target wasm32-unknown-unknown
 推一个与 `Client/Cargo.toml` 中 workspace 版本一致的 tag，`release.yml` 会编译 release 版 exe 并挂到对应的 Release 上：
 
 ```bash
-git tag v1.1.0       # 必须等于 Client/Cargo.toml 的版本号
-git push origin v1.1.0
+git tag v1.2.0       # 必须等于 Client/Cargo.toml 的版本号
+git push origin v1.2.0
 ```
 
 tag 与版本号不一致时工作流会在上传前失败；`v1.2.0-beta.1` 这类带 `-` 的 tag 会发布为 pre-release。产物是 `usb-kvm-card-vX.Y.Z.exe`，未签名。
@@ -153,4 +157,4 @@ tag 与版本号不一致时工作流会在上传前失败；`v1.2.0-beta.1` 这
 - 文本输入按 US-QWERTY 布局发送，不受支持的字符会在发送前提示。
 - Windows 按 `VID + PID + bcdDevice` 缓存复合设备布局；固件会随受控侧拓扑递增 `bcdDevice`（Dual `0x0200` / BootOnly `0x0201` / AbsOnly `0x0202`），无需手动删除设备。
 - 相对鼠标依赖本方案的新固件；客户端连续三次查询不到鼠标配置时会自动降级为绝对模式并提示升级固件。
-- 当前版本：`1.1.0`。
+- 当前版本：`1.2.0`。
