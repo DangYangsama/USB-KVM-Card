@@ -1,0 +1,74 @@
+name: Release
+
+# Publishing a release is a deliberate act: push a tag such as
+# `git tag v1.1.0 && git push origin v1.1.0`.
+#
+# `Client CI` keeps doing the ordinary push/PR checks; this workflow only turns
+# an already-checked commit into a downloadable executable.
+on:
+  push:
+    tags:
+      - "v*"
+
+# Creating a release and uploading assets to it needs write access.
+permissions:
+  contents: write
+
+# A release build is short but must not be interrupted half way, so a newer
+# run on the same ref waits instead of cancelling the older one.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-exe:
+    name: Windows executable
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: Client
+    steps:
+      - uses: actions/checkout@v4
+
+      # `Client/rust-toolchain.toml` pins the version and installs rustfmt,
+      # clippy and the wasm32 target; only the pinned compiler matters here.
+      - name: Install the pinned Rust toolchain
+        run: rustup show
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Client -> target
+          shared-key: windows-release
+
+      # `--locked` keeps the release on exactly the dependency versions pinned
+      # in `Client/Cargo.lock` instead of whatever resolves that day.
+      - name: Build
+        run: cargo build --release --locked -p kvm-desktop
+
+      # A tag that disagrees with `Client/Cargo.toml` would publish an
+      # executable whose version does not match its release page, so stop here
+      # rather than upload it.
+      - name: Check the tag against the workspace version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $declared = (Select-String -Path Cargo.toml -Pattern '^version = "(?<v>[^"]+)"' |
+            Select-Object -First 1).Matches[0].Groups['v'].Value
+          if ($declared -ne $tag.TrimStart('v')) {
+            throw "tag $tag does not match Client/Cargo.toml version $declared"
+          }
+
+      # The product is one self-contained executable; an archive would only add
+      # a step for whoever downloads it.
+      - name: Name the asset after the tag
+        shell: pwsh
+        run: Copy-Item target/release/usb-kvm-card.exe "usb-kvm-card-$env:GITHUB_REF_NAME.exe"
+
+      - name: Attach the executable to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Client/usb-kvm-card-${{ github.ref_name }}.exe
+          generate_release_notes: true
+          # `v1.2.0-beta.1` style tags publish as pre-releases.
+          prerelease: ${{ contains(github.ref_name, '-') }}

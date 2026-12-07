@@ -51,6 +51,8 @@ cargo run --release -p kvm-desktop
 
 生成的程序为 `Client/target/release/usb-kvm-card.exe`。
 
+不想装 Rust 的话，可以直接从 [Releases](../../releases) 下载打包好的 `usb-kvm-card-vX.Y.Z.exe`：单文件、免安装、无需管理员权限；它没有代码签名，首次运行可能出现 SmartScreen 提示，选择「仍要运行」即可。
+
 ## 使用
 
 1. 目标机 HDMI 输出接入 USB 采集卡，采集卡接入本机。
@@ -71,7 +73,7 @@ cargo run --release -p kvm-desktop
 │   ├── crates/kvm-core/       协议、键鼠状态机、几何与配置（无 UI/OS 依赖）
 │   ├── crates/kvm-ui/         egui 界面与交互
 │   └── crates/kvm-desktop/    Windows 入口：HID、视频采集、配置持久化
-└── .github/workflows/         Windows CI（fmt、clippy、测试、wasm 检查）
+└── .github/workflows/         Windows CI（client.yml）与打 tag 发版（release.yml）
 ```
 
 ## 协议与硬件
@@ -114,6 +116,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo check -p kvm-core -p kvm-ui --target wasm32-unknown-unknown
 ```
+
+## 发版
+
+推一个与 `Client/Cargo.toml` 中 workspace 版本一致的 tag，`release.yml` 会编译 release 版 exe 并挂到对应的 Release 上：
+
+```bash
+git tag v1.1.0       # 必须等于 Client/Cargo.toml 的版本号
+git push origin v1.1.0
+```
+
+tag 与版本号不一致时工作流会在上传前失败；`v1.2.0-beta.1` 这类带 `-` 的 tag 会发布为 pre-release。产物是 `usb-kvm-card-vX.Y.Z.exe`，未签名。
 
 ## 说明
 
