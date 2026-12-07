@@ -32,6 +32,10 @@ impl eframe::App for DesktopApp {
         self.kvm.ui(ui);
     }
 
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.kvm.inject_captured_keys(raw_input);
+    }
+
     fn on_exit(&mut self) {
         // Release held keys, persist prefs, stop workers; joins are bounded.
         self.kvm.shutdown();

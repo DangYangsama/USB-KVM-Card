@@ -7,6 +7,7 @@ mod bus;
 mod config_store;
 mod fonts;
 mod hid;
+mod keyhook;
 mod plans;
 mod platform;
 mod tools;

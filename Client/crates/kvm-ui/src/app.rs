@@ -98,6 +98,8 @@ pub struct KvmApp {
     physical_modifiers: u8,
     pub(crate) control_enabled: bool,
     pub(crate) control: ControlPhase,
+    /// The backend hook currently owns the local keyboard.
+    keyboard_capture: bool,
     pub(crate) task: TaskState,
 
     // Layout
@@ -167,6 +169,7 @@ impl KvmApp {
             physical_modifiers: 0,
             control_enabled: false,
             control: ControlPhase::Off,
+            keyboard_capture: false,
             task: TaskState::default(),
             dialog: Dialog::None,
             dialog_was_open: false,
@@ -200,6 +203,7 @@ impl KvmApp {
 
     /// Called once when the window closes: release everything, then stop workers.
     pub fn shutdown(&mut self) {
+        self.sync_keyboard_capture(false);
         self.keyboard.release_all();
         self.mouse.release_all();
         self.relative_buttons = 0;
@@ -220,6 +224,19 @@ impl KvmApp {
             if let Some(device) = self.preferred_device() {
                 self.connect_video(device);
             }
+        }
+    }
+
+    /// Feeds keys captured by a platform hook into the frame before egui consumes it.
+    pub fn inject_captured_keys(&mut self, raw_input: &mut egui::RawInput) {
+        for captured in self.backend.take_captured_keys() {
+            raw_input.events.push(egui::Event::Key {
+                key: captured.key,
+                physical_key: Some(captured.key),
+                pressed: captured.pressed,
+                repeat: captured.repeat,
+                modifiers: egui::Modifiers::NONE,
+            });
         }
     }
 
@@ -890,6 +907,7 @@ impl KvmApp {
 
     fn sync_control(&mut self, ctx: &Context) {
         let next = self.target_phase(ctx);
+        self.sync_keyboard_capture(next.is_live());
         if next == self.control {
             if next.is_live() {
                 // No local focus may survive while the remote owns the keyboard.
@@ -934,6 +952,15 @@ impl KvmApp {
                 log::info!("remote control paused: {}", next.label());
             }
         }
+    }
+
+    /// The hook is only safe while every key is meant for the target.
+    fn sync_keyboard_capture(&mut self, live: bool) {
+        if live == self.keyboard_capture {
+            return;
+        }
+        self.keyboard_capture = live;
+        self.backend.send(PlatformCommand::SetKeyboardCapture(live));
     }
 
     fn handle_input(&mut self, ctx: &Context) {
@@ -1852,7 +1879,7 @@ fn resolve_physical_key(physical_key: Option<egui::Key>, key: egui::Key) -> Opti
 #[cfg(test)]
 mod interaction_tests {
     use super::*;
-    use crate::commands::NullBackend;
+    use crate::commands::{CapturedKey, NullBackend};
     use crate::state::{VideoDevice, VideoInfo, VideoMode};
     use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 
@@ -1895,13 +1922,14 @@ mod interaction_tests {
         fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
             let ctx = self.ctx.clone();
             let screen = self.screen;
-            let input = RawInput {
+            let mut input = RawInput {
                 screen_rect: Some(screen),
                 focused: true,
                 time: Some(self.time),
                 events,
                 ..Default::default()
             };
+            self.app.inject_captured_keys(&mut input);
             self.time += 1.0 / 60.0;
             let mut output = ctx.run_ui(input, |ui| self.app.ui(ui));
             // Nothing renders here, but the deltas still have to be consumed.
@@ -2296,6 +2324,77 @@ mod interaction_tests {
             forwarded.is_empty(),
             "F12 leaked to the target: {forwarded:?}"
         );
+    }
+
+    #[test]
+    fn live_control_requests_and_releases_the_keyboard_hook() {
+        let mut harness = Harness::new();
+        harness.push(PlatformEvent::HidChanged(LinkState::Ready));
+        harness.push(PlatformEvent::VideoChanged {
+            state: LinkState::Ready,
+            info: Some(VideoInfo {
+                device: "Test Capture".to_string(),
+                actual: VideoMode::new(1280, 720, 30),
+                format: "MJPEG".to_string(),
+            }),
+        });
+        harness.frame(Vec::new());
+        let commands = harness.commands();
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, PlatformCommand::SetKeyboardCapture(true))),
+            "live control did not capture the local keyboard: {commands:?}"
+        );
+
+        harness.push(PlatformEvent::HidChanged(LinkState::Failed(
+            "gone".to_string(),
+        )));
+        harness.frame(Vec::new());
+        let commands = harness.commands();
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, PlatformCommand::SetKeyboardCapture(false))),
+            "a paused session kept the local keyboard captured: {commands:?}"
+        );
+    }
+
+    #[test]
+    fn captured_windows_chords_reach_the_target_in_order() {
+        let mut harness = Harness::new();
+        harness.make_ready();
+        harness.backend().captured.extend([
+            CapturedKey {
+                key: Key::SuperLeft,
+                pressed: true,
+                repeat: false,
+            },
+            CapturedKey {
+                key: Key::E,
+                pressed: true,
+                repeat: false,
+            },
+            CapturedKey {
+                key: Key::E,
+                pressed: false,
+                repeat: false,
+            },
+            CapturedKey {
+                key: Key::SuperLeft,
+                pressed: false,
+                repeat: false,
+            },
+        ]);
+        harness.frame(Vec::new());
+        let sent = harness.sent_keyboards();
+        assert_eq!(sent.len(), 4, "expected four reports: {sent:?}");
+        assert_eq!(sent[0].byte(2), kvm_core::protocol::modifier::LEFT_GUI);
+        assert_eq!(sent[1].byte(2), kvm_core::protocol::modifier::LEFT_GUI);
+        assert_eq!(sent[1].byte(4), 0x08);
+        assert_eq!(sent[2].byte(2), kvm_core::protocol::modifier::LEFT_GUI);
+        assert_eq!(sent[3].byte(2), 0);
+        assert_eq!(sent[3].byte(4), 0);
     }
 
     #[test]

@@ -1,16 +1,19 @@
 //! Desktop backend: turns UI commands into worker work and maps their events back.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::TrySendError;
+use std::sync::mpsc::{self, Receiver, Sender, TrySendError};
 use std::sync::Arc;
 
 use kvm_core::config::Config;
 use kvm_core::protocol::{self, ReplyKind};
-use kvm_ui::{PlatformBackend, PlatformCommand, PlatformEvent, Tone, VideoDevice, VideoFrame};
+use kvm_ui::{
+    CapturedKey, PlatformBackend, PlatformCommand, PlatformEvent, Tone, VideoDevice, VideoFrame,
+};
 
 use crate::bus::EventBus;
 use crate::config_store::{self, Loaded, Writer};
 use crate::hid::{HidCommand, HidService};
+use crate::keyhook::KeyboardCapture;
 use crate::plans::{PlanCommand, PlanService};
 use crate::video::{VideoCommand, VideoService};
 use crate::{tools, winutil};
@@ -21,6 +24,9 @@ pub struct DesktopBackend {
     plans: PlanService,
     video: VideoService,
     config: Writer,
+    capture_events: Sender<CapturedKey>,
+    captured: Receiver<CapturedKey>,
+    capture: Option<KeyboardCapture>,
     /// True while a config import dialog is open, so a second click cannot open another.
     importing: Arc<AtomicBool>,
     shutting_down: bool,
@@ -40,12 +46,16 @@ impl DesktopBackend {
         if config.is_protected() {
             log::info!("the existing configuration file will not be replaced automatically");
         }
+        let (capture_events, captured) = mpsc::channel();
         Self {
             bus,
             hid,
             plans,
             video,
             config,
+            capture_events,
+            captured,
+            capture: None,
             importing: Arc::new(AtomicBool::new(false)),
             shutting_down: false,
         }
@@ -56,6 +66,38 @@ impl DesktopBackend {
             self.bus.push(PlatformEvent::SendFailed(
                 "the HID writer is overloaded".to_string(),
             ));
+        }
+    }
+
+    /// Installs or removes the global hook; a failure keeps the normal window input path.
+    fn set_keyboard_capture(&mut self, enable: bool) {
+        if enable {
+            if self.capture.is_some() {
+                return;
+            }
+            match KeyboardCapture::install(self.capture_events.clone(), self.bus.clone()) {
+                Ok(capture) => {
+                    self.capture = Some(capture);
+                    log::info!("local keyboard captured");
+                }
+                Err(error) => {
+                    log::warn!("keyboard capture is unavailable: Windows error {error}");
+                    self.bus.push(PlatformEvent::Notice {
+                        tone: Tone::Warning,
+                        text: format!(
+                            "The local keyboard could not be captured (Windows error {error}); \
+                             shortcuts such as Win+E still reach this PC"
+                        ),
+                    });
+                }
+            }
+        } else {
+            if self.capture.is_some() {
+                log::info!("local keyboard released");
+            }
+            self.capture = None;
+            // Drop keys suppressed just before the session ended.
+            self.captured.try_iter().for_each(drop);
         }
     }
 
@@ -221,6 +263,7 @@ impl DesktopBackend {
             return;
         }
         self.shutting_down = true;
+        self.capture = None;
         self.plans.shutdown();
         self.video.shutdown();
         self.hid.shutdown();
@@ -337,6 +380,7 @@ impl PlatformBackend for DesktopBackend {
                     .spawn(move || bus.push(PlatformEvent::Clipboard(winutil::read_text())));
             }
             PlatformCommand::OpenSystemTool(tool) => tools::launch(tool, &self.bus),
+            PlatformCommand::SetKeyboardCapture(enable) => self.set_keyboard_capture(enable),
             PlatformCommand::Shutdown => self.shutdown_services(),
         }
     }
@@ -347,6 +391,10 @@ impl PlatformBackend for DesktopBackend {
 
     fn take_frame(&mut self) -> Option<VideoFrame> {
         self.video.take_frame()
+    }
+
+    fn take_captured_keys(&mut self) -> Vec<CapturedKey> {
+        self.captured.try_iter().collect()
     }
 }
 

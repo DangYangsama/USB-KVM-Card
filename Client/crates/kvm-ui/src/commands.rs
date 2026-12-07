@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use egui::Key;
 use kvm_core::config::{Config, MigrationReport, VideoFormatPref};
 use kvm_core::{Payload, Reply, ReplyKind, SendPlan, UsbSwitchMode};
 
@@ -74,8 +75,19 @@ pub enum PlatformCommand {
     ExportJsonConfig(Box<Config>),
     ReadClipboard,
     OpenSystemTool(SystemTool),
+    /// Hook or release the local keyboard so system shortcuts cannot escape while controlling.
+    SetKeyboardCapture(bool),
     /// Release everything and stop the worker threads.
     Shutdown,
+}
+
+/// A key event captured by a platform keyboard hook before the local desktop sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapturedKey {
+    /// Already resolved to the physical position the target should receive.
+    pub key: Key,
+    pub pressed: bool,
+    pub repeat: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +168,10 @@ pub trait PlatformBackend {
     fn poll_events(&mut self) -> Vec<PlatformEvent>;
     /// Take the newest decoded frame, replacing any older unconsumed one.
     fn take_frame(&mut self) -> Option<VideoFrame>;
+    /// Keys the platform hook suppressed since the last call, in press order.
+    fn take_captured_keys(&mut self) -> Vec<CapturedKey> {
+        Vec::new()
+    }
     /// Test hook: lets a harness inspect the fake backend after driving the UI.
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         None
@@ -168,6 +184,7 @@ pub struct NullBackend {
     pub commands: Vec<PlatformCommand>,
     pub events: Vec<PlatformEvent>,
     pub frame: Option<VideoFrame>,
+    pub captured: Vec<CapturedKey>,
     /// Test hook: extra `take_frame` copies of `frame`, proving one repaint uploads one frame.
     pub repeat_frames: usize,
 }
@@ -197,6 +214,10 @@ impl PlatformBackend for NullBackend {
             return self.frame.clone();
         }
         self.frame.take()
+    }
+
+    fn take_captured_keys(&mut self) -> Vec<CapturedKey> {
+        std::mem::take(&mut self.captured)
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {

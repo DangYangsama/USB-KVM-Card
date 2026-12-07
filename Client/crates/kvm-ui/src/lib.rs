@@ -11,8 +11,8 @@ pub mod widgets;
 
 pub use app::KvmApp;
 pub use commands::{
-    NullBackend, PlatformBackend, PlatformCommand, PlatformEvent, SystemTool, TaskOutcome,
-    VideoFrame,
+    CapturedKey, NullBackend, PlatformBackend, PlatformCommand, PlatformEvent, SystemTool,
+    TaskOutcome, VideoFrame,
 };
 pub use state::{
     ControlPhase, FrameStats, PauseReason, TaskState, Tone, UsbState, VideoDevice, VideoInfo,
