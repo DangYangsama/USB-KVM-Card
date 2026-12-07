@@ -10,11 +10,17 @@
 #define ACTIVE_FADE_MS 300U
 #define ACTIVE_END_MS (ACTIVE_HOLD_MS + ACTIVE_FADE_MS)
 #define STARTUP_MS 512U
+#define CAPS_FLASH_ON_MS 128U
+#define CAPS_FLASH_OFF_MS 112U
+#define CAPS_FLASH_PERIOD_MS (CAPS_FLASH_ON_MS + CAPS_FLASH_OFF_MS)
+#define CAPS_FLASH_MAX_MS (4U * CAPS_FLASH_PERIOD_MS - CAPS_FLASH_OFF_MS)
 
 typedef enum {
     ALERT_NONE,
-    ALERT_LOCK_ON,
-    ALERT_LOCK_OFF,
+    ALERT_NUM_ON,
+    ALERT_NUM_OFF,
+    ALERT_CAPS_ON,
+    ALERT_CAPS_OFF,
     ALERT_SWITCH_CONTROLLER,
     ALERT_SWITCH_CONTROLLED,
     ALERT_SWITCH_OFF,
@@ -97,13 +103,12 @@ static void render_ambient(KvmUsbState state, uint32_t elapsed, uint8_t grb[3])
 {
     uint16_t period;
     uint8_t hue;
-    uint8_t minimum = 20;
     uint8_t saturation = 255;
     switch (state) {
     case KVM_USB_UNCONFIGURED: period = 2800; hue = 24; break;
     case KVM_USB_SUSPENDED: period = 4000; hue = 192; break;
-    case KVM_USB_BOOT: period = 2200; hue = 128; minimum = 80; break;
-    default: period = 2800; hue = 148; minimum = 80; saturation = 200; break;
+    case KVM_USB_BOOT: period = 2200; hue = 128; break;
+    default: period = 2800; hue = 148; saturation = 200; break;
     }
     if (state != last_usb_state) {
         ambient_phase = 0;
@@ -113,7 +118,7 @@ static void render_ambient(KvmUsbState state, uint32_t elapsed, uint8_t grb[3])
     const uint16_t half = period / 2;
     const uint32_t triangle = (uint32_t)(ambient_phase < half ? ambient_phase : period - ambient_phase) * 255U / half;
     const uint32_t smooth = (triangle * triangle * (765U - 2U * triangle) + 32512U) / 65025U;
-    const uint8_t value = minimum + ((MAX_BRIGHTNESS - minimum) * smooth + 127U) / 255U;
+    const uint8_t value = (MAX_BRIGHTNESS * smooth + 127U) / 255U;
     hsv_to_grb(hue, saturation, value, grb);
 }
 
@@ -123,32 +128,42 @@ static bool render_alert(uint8_t grb[3])
     uint8_t hue = 128;
     uint8_t saturation = 255;
     uint8_t value = MAX_BRIGHTNESS;
-    bool double_flash = true;
+    uint16_t flash_on_ms = 80;
+    uint16_t flash_period_ms = 140;
+    bool flashing = true;
 
     switch (alert) {
-    case ALERT_LOCK_ON: hue = 32; saturation = 100; break;
-    case ALERT_LOCK_OFF: hue = 148; saturation = 200; duration = 100; double_flash = false; break;
+    case ALERT_NUM_ON: hue = 32; saturation = 100; break;
+    case ALERT_NUM_OFF: hue = 148; saturation = 200; duration = 100; flashing = false; break;
+    case ALERT_CAPS_ON:
+    case ALERT_CAPS_OFF:
+        hue = alert == ALERT_CAPS_ON ? 100 : 4;
+        saturation = 180;
+        flash_on_ms = CAPS_FLASH_ON_MS;
+        flash_period_ms = CAPS_FLASH_PERIOD_MS;
+        duration = CAPS_FLASH_MAX_MS;
+        break;
     case ALERT_SWITCH_CONTROLLER: hue = 128; break;
     case ALERT_SWITCH_CONTROLLED: hue = 96; break;
     case ALERT_SWITCH_OFF:
         hue = 0;
         duration = 200;
-        double_flash = false;
+        flashing = false;
         value = alert_age < duration ? MAX_BRIGHTNESS * (duration - alert_age) / duration : 0;
         break;
     case ALERT_SECURE_ATTENTION:
         hue = (alert_age / 50) % 2 == 0 ? 0 : 170;
         duration = 300;
-        double_flash = false;
+        flashing = false;
         break;
-    case ALERT_CONNECTED: hue = 96; duration = 120; double_flash = false; break;
+    case ALERT_CONNECTED: hue = 96; duration = 120; flashing = false; break;
     default: return false;
     }
     if (alert_age >= duration) {
         alert = ALERT_NONE;
         return false;
     }
-    if (double_flash && alert_age >= 80 && alert_age < 140) {
+    if (flashing && alert_age % flash_period_ms >= flash_on_ms) {
         value = 0;
     }
     hsv_to_grb(hue, saturation, value, grb);
@@ -213,9 +228,9 @@ void led_fx_on_kbd_leds(uint8_t leds)
 {
     const uint8_t changed = leds ^ keyboard_leds;
     if ((changed & 2) != 0) {
-        events.alert = (leds & 2) != 0 ? ALERT_LOCK_ON : ALERT_LOCK_OFF;
+        events.alert = (leds & 2) != 0 ? ALERT_CAPS_ON : ALERT_CAPS_OFF;
     } else if ((changed & 1) != 0) {
-        events.alert = (leds & 1) != 0 ? ALERT_LOCK_ON : ALERT_LOCK_OFF;
+        events.alert = (leds & 1) != 0 ? ALERT_NUM_ON : ALERT_NUM_OFF;
     }
     keyboard_leds = leds;
 }
@@ -254,7 +269,7 @@ void led_fx_poll(void)
 
         activity_age = pending.activity ? 0 : advance_age(activity_age, elapsed, ACTIVE_END_MS);
         startup_age = advance_age(startup_age, elapsed, STARTUP_MS);
-        alert_age = advance_age(alert_age, elapsed, 400);
+        alert_age = advance_age(alert_age, elapsed, CAPS_FLASH_MAX_MS);
         if (pending.alert != ALERT_NONE) {
             alert = pending.alert;
             alert_age = 0;

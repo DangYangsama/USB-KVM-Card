@@ -114,7 +114,7 @@ static void test_mode_d_and_input_edges(void)
         assert(peak() == 33);
     }
     advance(160);
-    assert(shown[0] > 0 && shown[1] > 0);
+    assert(peak() > 0 && peak() < 33);
     advance(160);
     memcpy(idle, shown, sizeof(idle));
     assert_background_after(1824, idle);
@@ -160,7 +160,7 @@ static void test_mode_d_and_input_edges(void)
 static void test_lock_and_switch_alerts(void)
 {
     reset_at(KVM_USB_BOOT, 0);
-    led_fx_on_kbd_leds(2);
+    led_fx_on_kbd_leds(1);
     advance(16);
     assert(peak() == 33 && shown[0] > 0 && shown[1] > shown[2] && shown[2] > 0);
     uint8_t gold[3];
@@ -171,7 +171,7 @@ static void test_lock_and_switch_alerts(void)
     assert(memcmp(shown, gold, sizeof(gold)) == 0);
     advance(80);
     assert(shown[1] == 0 && shown[2] > 0);
-    led_fx_on_kbd_leds(2);
+    led_fx_on_kbd_leds(1);
     advance(16);
     assert(shown[1] == 0);
     led_fx_on_kbd_leds(0);
@@ -200,6 +200,49 @@ static void test_lock_and_switch_alerts(void)
     assert(shown[1] > 0 && shown[1] < 33);
     advance(112);
     assert(shown[1] == 0 && shown[2] > 0);
+}
+
+static void test_caps_lock_flash_counts(void)
+{
+    for (unsigned enabled = 0; enabled < 2; ++enabled) {
+        reset_at(KVM_USB_BOOT, 0);
+        if (!enabled) {
+            led_fx_on_kbd_leds(2);
+            advance(16);
+        }
+        const uint8_t key[8] = {0, 0, 4};
+        led_fx_on_keyboard(key);
+        const uint8_t leds = enabled ? 2 : 0;
+        led_fx_on_kbd_leds(leds);
+        advance(16);
+        if (enabled) {
+            assert(shown[0] == 33 && shown[2] > shown[1] && shown[1] > 0 && shown[2] < shown[0]);
+        } else {
+            assert(shown[1] == 33 && shown[0] > shown[2] && shown[2] > 0 && shown[0] < shown[1]);
+        }
+        uint8_t flash_color[3];
+        memcpy(flash_color, shown, sizeof(flash_color));
+        const unsigned flashes = 4;
+        const unsigned duration = flashes * 240 - 112;
+        unsigned pulses = 0;
+        bool was_lit = false;
+        for (unsigned age = 0; age < duration; age += 16) {
+            const bool lit = age % 240 < 128;
+            if (lit) {
+                assert(memcmp(shown, flash_color, sizeof(flash_color)) == 0);
+                if (!was_lit) {
+                    ++pulses;
+                }
+            } else {
+                assert(peak() == 0);
+            }
+            was_lit = lit;
+            led_fx_on_kbd_leds(leds);
+            advance(16);
+        }
+        assert(pulses == flashes);
+        assert(memcmp(shown, flash_color, sizeof(flash_color)) != 0);
+    }
 }
 
 static void test_secure_attention_and_reenumeration(void)
@@ -244,6 +287,7 @@ static void test_ambient_brightness_and_periods(void)
     for (unsigned state = 0; state < 4; ++state) {
         reset_at(states[state], 0);
         unsigned maximum = 0;
+        unsigned minimum = 255;
         uint8_t initial[3];
         memcpy(initial, shown, sizeof(initial));
         for (unsigned ms = 0; ms < 2 * periods[state]; ms += 16) {
@@ -252,17 +296,21 @@ static void test_ambient_brightness_and_periods(void)
             if (peak() > maximum) {
                 maximum = peak();
             }
+            if (peak() < minimum) {
+                minimum = peak();
+            }
             if (peak() != 0) {
                 if (state == 0) {
                     assert(shown[1] >= shown[0] && shown[2] == 0);
                 } else if (state == 1) {
                     assert(shown[0] == 0 && shown[2] >= shown[1]);
                 } else {
-                    assert(shown[1] <= 2 && shown[0] > shown[1] && shown[2] >= shown[0]);
+                    assert(shown[1] <= shown[0] && shown[0] <= shown[2]);
                 }
             }
         }
         assert(maximum == 33);
+        assert(minimum == 0);
         if (periods[state] % 16 == 0) {
             assert(memcmp(initial, shown, sizeof(initial)) == 0);
         }
@@ -307,6 +355,7 @@ int main(void)
 {
     test_mode_d_and_input_edges();
     test_lock_and_switch_alerts();
+    test_caps_lock_flash_counts();
     test_secure_attention_and_reenumeration();
     test_ambient_brightness_and_periods();
     test_manual_retry_and_clock_wrap();
