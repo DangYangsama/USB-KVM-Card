@@ -2,6 +2,7 @@
 #include "CH58x_common.h"
 #include "board.h"
 #include "kvm.h"
+#include "led_fx.h"
 #include "usb_descriptors.h"
 #include "usb_device.h"
 
@@ -72,6 +73,7 @@ static void handle_usb_switch(uint8_t mode)
     case USB_SWITCH_CONTROLLER:
     case USB_SWITCH_CONTROLLED:
         board_set_usb_switch(mode);
+        led_fx_on_usb_switch(mode);
         printf("%c", '0' + mode);
         break;
     case USB_SWITCH_QUERY:
@@ -92,13 +94,16 @@ void kvm_handle_command(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
     switch (report[0]) {
     case CMD_KEYBOARD:
         kvm_usb_send_keyboard(payload);
+        led_fx_on_keyboard(payload);
         break;
     case CMD_MOUSE:
         kvm_usb_send_mouse(payload);
+        led_fx_on_mouse_abs(payload);
         break;
     case CMD_MOUSE_REL:
         /* payload = [buttons, dx, dy, wheel, pan, ...]; the firmware sends the first four. */
         kvm_usb_send_mouse_relative(payload);
+        led_fx_on_mouse_rel(payload);
         break;
     case CMD_KEYBOARD_LEDS:
         printf("HIDKeyLightsCode: ");
@@ -111,8 +116,7 @@ void kvm_handle_command(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
         SYS_ResetExecute();
         break;
     case CMD_PIXEL:
-        printf("SET WS2812B: ");
-        board_set_pixel(payload);
+        led_fx_on_pixel_cmd(payload);
         break;
     case CMD_USB_SWITCH:
         handle_usb_switch(payload[0]);
@@ -140,6 +144,7 @@ void kvm_poll(void)
 void kvm_set_keyboard_leds(uint8_t leds)
 {
     keyboard_leds = leds;
+    led_fx_on_kbd_leds(leds);
     printf("\r\n[%d] ", leds);
     printf("[%s] Num Lock\t", (leds & (1 << 0)) ? "*" : " ");
     printf("[%s] Caps Lock\t", (leds & (1 << 1)) ? "*" : " ");

@@ -5,6 +5,13 @@
 
 #include "kvm.h"
 
+typedef enum {
+    KVM_USB_UNCONFIGURED,
+    KVM_USB_SUSPENDED,
+    KVM_USB_BOOT,
+    KVM_USB_REPORT,
+} KvmUsbState;
+
 void kvm_usb_init(void);
 void kvm_usb_send_reply(const uint8_t report[KVM_COMMAND_REPORT_SIZE]);
 void kvm_usb_send_keyboard(const uint8_t report[KVM_KEYBOARD_REPORT_SIZE]);
@@ -19,5 +26,7 @@ void kvm_usb_poll(void);
 void kvm_usb_get_status(uint8_t *topology, uint8_t *flags, uint8_t *mouse_protocol,
                         uint8_t *keyboard_protocol, bool *configured);
 bool kvm_usb_take_protocol_change(void);
+KvmUsbState kvm_usb_state(void);
+bool kvm_usb_reenumerating(void);
 
 #endif

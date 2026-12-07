@@ -3,6 +3,7 @@
  * This software and its binary are used for microcontrollers manufactured by WCH.
  */
 #include "CH58x_common.h"
+#include "board.h"
 #include "usb_descriptors.h"
 #include "usb_device.h"
 
@@ -74,6 +75,9 @@ static volatile bool mouse_protocol_dirty;
 static volatile uint8_t requested_topology = USB_TOPOLOGY_DUAL;
 static volatile uint8_t requested_flags;
 static uint8_t mouse_flags;
+static bool reconnect_wait;
+static uint32_t disconnect_tick;
+static volatile bool reenumerating;
 
 typedef struct __attribute__((aligned(4))) {
     uint8_t magic;
@@ -233,6 +237,22 @@ uint8_t kvm_usb_mouse_protocol(void)
     return usb2_setup.protocol[mouse_interface()];
 }
 
+KvmUsbState kvm_usb_state(void)
+{
+    if (usb2_setup.configuration == 0) {
+        return KVM_USB_UNCONFIGURED;
+    }
+    if ((R8_USB2_MIS_ST & RB_UMS_SUSPEND) != 0) {
+        return KVM_USB_SUSPENDED;
+    }
+    return kvm_usb_mouse_protocol() == HID_PROTOCOL_BOOT ? KVM_USB_BOOT : KVM_USB_REPORT;
+}
+
+bool kvm_usb_reenumerating(void)
+{
+    return reenumerating;
+}
+
 static uint8_t active_topology(void)
 {
     return topology_pending ? requested_topology : usb_descriptors_topology();
@@ -301,18 +321,36 @@ void kvm_usb_configure(uint8_t topology, uint8_t flags)
 
 static void usb2_disconnect(void)
 {
+    R8_USB2_INT_EN = 0;
     R8_USB2_CTRL &= ~RB_UC_DEV_PU_EN;
     R8_U2DEV_CTRL = RB_UD_PD_DIS;
     R16_PIN_ANALOG_IE &= ~RB_PIN_USB2_DP_PU;
+    R8_USB2_INT_FG = 0xFF;
 }
 
 void kvm_usb_poll(void)
 {
+    if (reconnect_wait) {
+        if ((uint32_t)(board_ticks() - disconnect_tick) < 150U * BOARD_TICKS_PER_MS) {
+            return;
+        }
+        PFIC_DisableIRQ(USB2_IRQn);
+        USB2_DeviceInit();
+        reset_control(&usb2_setup);
+        PFIC_EnableIRQ(USB2_IRQn);
+        reconnect_wait = false;
+        mouse_protocol_dirty = true;
+        return;
+    }
     if (!topology_pending) {
         return;
     }
+    uint32_t irq_state;
+    SYS_DisableAllIrq(&irq_state);
     const uint8_t topology = requested_topology;
     const uint8_t flags = requested_flags;
+    topology_pending = false;
+    SYS_RecoverIrq(irq_state);
 
     if ((flags & USB_MOUSE_FLAG_PERSIST) != 0) {
         persist_mouse_config(topology, flags);
@@ -320,7 +358,6 @@ void kvm_usb_poll(void)
     mouse_flags = flags & USB_MOUSE_FLAG_STRICT_3BYTE;
     if (topology == usb_descriptors_topology()) {
         /* Same layout: the request only changed the strict report option. */
-        topology_pending = false;
         return;
     }
 
@@ -328,12 +365,12 @@ void kvm_usb_poll(void)
     PFIC_DisableIRQ(USB2_IRQn);
     usb_descriptors_set_topology(topology);
     usb2_disconnect();
-    mDelaymS(150);
-    USB2_DeviceInit();
     reset_control(&usb2_setup);
+    disconnect_tick = board_ticks();
+    reconnect_wait = true;
+    reenumerating = true;
     PFIC_EnableIRQ(USB2_IRQn);
     mouse_protocol_dirty = true;
-    topology_pending = false;
 }
 
 static uint8_t packet_length(uint16_t remaining)
@@ -505,6 +542,9 @@ static bool standard_setup(const UsbPort *port, const USB_SETUP_REQ *request)
         state->configuration = (uint8_t)request->wValue;
         if (port->controlled) {
             reset_protocols(state);
+            if (state->configuration != 0) {
+                reenumerating = false;
+            }
             if (previous != HID_PROTOCOL_REPORT) {
                 mouse_protocol_dirty = true;
             }

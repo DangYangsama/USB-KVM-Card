@@ -26,6 +26,7 @@
 - 10 字节命令协议，支持键盘、相对/绝对鼠标、鼠标配置查询、LED、复位、WS2812B 灯珠与 USB 切换。
 - 可选 `Dual / BootOnly / AbsOnly` 受控侧拓扑，切换时仅重新枚举被控端 USB，控制端全程在线；拓扑可写入 DataFlash 掉电保存。
 - UART1 115200 调试日志；可选硬件 USB 数据切换。
+- PA13 WS2812B 自治灯效：目标机状态呼吸、键鼠唤醒彩虹及锁定键 / USB 切换 / 拓扑重枚举提示。
 
 ## 快速开始
 
@@ -97,6 +98,15 @@ cargo run --release -p kvm-desktop
 
 板级引脚：WS2812B 数据 `PA13`；USB 切换 `PB4`（电源）、`PB7`（选择）、`PA12`（使能）；UART1 调试波特率 `115200`。
 
+### WS2812B 灯效
+
+- L1：未枚举时琥珀色 2.8 秒呼吸，已配置后休眠为紫色 4 秒呼吸，Boot 协议为青色 2.2 秒微呼吸，Report 协议为冰蓝色 2.8 秒微呼吸。
+- L2：模式 D，键盘状态变化、鼠标移动 / 点击 / 滚轮唤醒匀速彩虹，每 16 ms 色相加 2；停止操作 1.5 秒后用 300 ms 渐变回 L1，重复的静止报文不会续亮。
+- L3：Caps / Num Lock 开启暖金双闪、关闭冰蓝单闪；USB 通道切至控制端青色双闪、被控端翠绿双闪、断开红色渐暗；拓扑重枚举期间紫色快闪，成功后翠绿单闪；Ctrl + Alt + Del 红蓝短脉冲。
+- 三层共用 HSV 峰值亮度 `100` 和 Gamma 2.2 校正，呼吸 / 渐隐仍按包络变化；上电稳定 100 ms 后有约半秒的彩虹自检。
+- 保持原有 `CMD_PIXEL (5)` 的 `G,R,B` 原始字节语义，异步更新并静态覆盖自治灯效直到复位；不解析额外模式 / 亮度 / 持久化字段，也不修改客户端。
+- 发送器驻留 SRAM，保留并恢复中断使能状态，帧后至少保持低电平 300 µs；相同颜色不重复发送。
+
 ## 配置
 
 客户端配置保存在：
@@ -108,6 +118,13 @@ cargo run --release -p kvm-desktop
 若文件无法解析，客户端会保留备份并使用默认配置。设置对话框中可导入 / 导出 JSON，或导入旧版 YAML 配置。
 
 ## 开发
+
+灯效主机测试（VS x64 开发者命令提示符，在仓库根目录执行；产物写入固件构建目录）：
+
+```bat
+cl /nologo /std:c11 /W4 /wd4244 /I Firmware\tests\stubs /I Firmware\include Firmware\tests\test_led_fx.c Firmware\src\led_fx.c /Fo:Firmware\.pio\ /Fe:Firmware\.pio\test_led_fx.exe
+Firmware\.pio\test_led_fx.exe
+```
 
 ```bash
 cd Client
