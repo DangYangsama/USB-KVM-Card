@@ -393,7 +393,7 @@ impl PhysicalKey {
         }
     }
 
-    /// Reverse lookup, used when importing legacy chords.
+    /// Reverse lookup for labels and text decoding.
     pub fn from_hid_usage(usage: u8) -> Option<Self> {
         ALL.iter().copied().find(|key| key.hid_usage() == usage)
     }

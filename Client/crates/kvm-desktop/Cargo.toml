@@ -12,9 +12,7 @@ name = "usb-kvm-card"
 path = "src/main.rs"
 
 [dependencies]
-# The desktop shell is the only crate that ever opens a legacy YAML file, so the
-# deprecated `serde_yaml` dependency is enabled here instead of everywhere.
-kvm-core = { workspace = true, features = ["legacy-yaml"] }
+kvm-core = { workspace = true }
 kvm-ui = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }

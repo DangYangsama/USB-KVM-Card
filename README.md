@@ -115,7 +115,7 @@ cargo run --release -p kvm-desktop
 %APPDATA%\USB-KVM-Card\config.json
 ```
 
-若文件无法解析，客户端会保留备份并使用默认配置。设置对话框中可导入 / 导出 JSON，或导入旧版 YAML 配置。
+若文件无法解析，客户端会保留备份并使用默认配置。设置对话框中可导入 / 导出 JSON。
 
 ## 开发
 

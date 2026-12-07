@@ -1,11 +1,9 @@
-//! Versioned JSON config plus read-only legacy YAML import; unknown newer schemas are rejected.
+//! Versioned JSON config; unknown newer schemas are rejected.
 
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::DisplayMode;
 use crate::mouse::MouseMode;
-#[cfg(feature = "legacy-yaml")]
-use crate::shortcut::Chord;
 use crate::shortcut::{default_presets, Preset, MAX_CHORD_KEYS};
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -316,44 +314,17 @@ impl Config {
     }
 }
 
-/// Shared by the JSON import/export report, so it is not feature gated.
+/// Notes and warnings produced by an import, shown in the import report dialog.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MigrationReport {
     pub notes: Vec<String>,
     pub warnings: Vec<String>,
 }
 
-impl MigrationReport {
-    #[cfg(feature = "legacy-yaml")]
-    fn note(&mut self, text: impl Into<String>) {
-        self.notes.push(text.into());
-    }
-
-    #[cfg(feature = "legacy-yaml")]
-    fn warn(&mut self, text: impl Into<String>) {
-        self.warnings.push(text.into());
-    }
-
-    #[cfg(feature = "legacy-yaml")]
-    pub fn imported_presets(&self, count: usize) -> String {
-        format!("Imported {count} shortcut preset(s)")
-    }
-}
-
-#[cfg(feature = "legacy-yaml")]
-#[derive(Debug, Clone)]
-pub struct ImportedConfig {
-    pub config: Config,
-    pub report: MigrationReport,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
     #[error("configuration JSON is invalid: {0}")]
     Json(String),
-    #[cfg(feature = "legacy-yaml")]
-    #[error("configuration YAML is invalid: {0}")]
-    Yaml(String),
     #[error("configuration version {found} is newer than the supported version {supported}; please update the client")]
     UnsupportedVersion { found: u32, supported: u32 },
     #[error("{0}")]
@@ -366,166 +337,6 @@ impl From<serde_json::Error> for ConfigError {
     }
 }
 
-#[cfg(feature = "legacy-yaml")]
-impl From<serde_yaml::Error> for ConfigError {
-    fn from(error: serde_yaml::Error) -> Self {
-        Self::Yaml(error.to_string())
-    }
-}
-
-#[cfg(feature = "legacy-yaml")]
-#[derive(Debug, Deserialize)]
-struct LegacyConfig {
-    #[serde(default)]
-    camera_config: Option<LegacyCamera>,
-    #[serde(default)]
-    config: Option<LegacyMisc>,
-    #[serde(default)]
-    shortcut_key: Option<LegacyShortcuts>,
-}
-
-#[cfg(feature = "legacy-yaml")]
-#[derive(Debug, Deserialize)]
-struct LegacyCamera {
-    #[serde(default, rename = "device_No")]
-    device_no: Option<u32>,
-    #[serde(default, rename = "device_name")]
-    device_name: Vec<String>,
-    #[serde(default, rename = "resolution_X")]
-    resolution_x: Option<u32>,
-    #[serde(default, rename = "resolution_Y")]
-    resolution_y: Option<u32>,
-    #[serde(default, rename = "startup_autoConnect")]
-    startup_autoconnect: Option<bool>,
-}
-
-#[cfg(feature = "legacy-yaml")]
-#[derive(Debug, Deserialize)]
-struct LegacyMisc {
-    #[serde(default)]
-    hide_mouse: Option<bool>,
-    #[serde(default)]
-    mouse_jump_frame_count: Option<u32>,
-}
-
-#[cfg(feature = "legacy-yaml")]
-#[derive(Debug, Deserialize)]
-struct LegacyShortcuts {
-    #[serde(default)]
-    shortcut_key_hidcode: Vec<Vec<u8>>,
-    #[serde(default)]
-    shortcut_key_name: Vec<String>,
-}
-
-/// Legacy camera index and mouse heuristics are not portable, so they are reported, not guessed.
-#[cfg(feature = "legacy-yaml")]
-pub fn import_legacy_yaml(text: &str) -> Result<ImportedConfig, ConfigError> {
-    let legacy: LegacyConfig = serde_yaml::from_str(text)?;
-    let mut report = MigrationReport::default();
-    let mut config = Config::default();
-    // An imported list replaces the presets, but only if it is non-empty.
-    let mut imported_presets: Vec<Preset> = Vec::new();
-
-    if let Some(camera) = legacy.camera_config {
-        let mut matched_name = None;
-        if let Some(index) = camera.device_no {
-            matched_name = camera
-                .device_name
-                .get(index as usize)
-                .cloned()
-                .filter(|name| !name.trim().is_empty());
-            if matched_name.is_some() {
-                report.note(format!(
-                    "Camera preference recorded as device #{index} in the old file; device indexes are not stable, please confirm the device."
-                ));
-            } else {
-                report.warn(format!(
-                    "Old file referenced camera #{index}, which is not in its own device list; please select the device again."
-                ));
-            }
-        }
-        config.video.device_name = matched_name;
-        config.video.device_index = camera.device_no;
-        if let (Some(width), Some(height)) = (camera.resolution_x, camera.resolution_y) {
-            if width > 0 && height > 0 {
-                config.video.width = width;
-                config.video.height = height;
-                report.note(format!("Requested video mode {width}x{height} imported."));
-            }
-        }
-        if let Some(autoconnect) = camera.startup_autoconnect {
-            config.video.autoconnect = autoconnect;
-        }
-        report.note("Display mode reset to 'Fit'; the old client stretched the picture.");
-    }
-
-    if let Some(misc) = legacy.config {
-        if misc.hide_mouse.is_some() {
-            report.note("'hide_mouse' was not part of any working feature and is not imported.");
-        }
-        if misc.mouse_jump_frame_count.is_some() {
-            report.warn(
-                "'mouse_jump_frame_count' belonged to an unused workaround and is not imported.",
-            );
-        }
-    }
-
-    if let Some(shortcuts) = legacy.shortcut_key {
-        let count = shortcuts
-            .shortcut_key_hidcode
-            .len()
-            .max(shortcuts.shortcut_key_name.len());
-        for index in 0..count {
-            let name = shortcuts
-                .shortcut_key_name
-                .get(index)
-                .cloned()
-                .unwrap_or_else(|| format!("Preset {}", index + 1));
-            let Some(report_bytes) = shortcuts.shortcut_key_hidcode.get(index) else {
-                report.warn(format!(
-                    "Shortcut '{name}' has a name but no key data; skipped."
-                ));
-                continue;
-            };
-            match Chord::from_legacy_report(report_bytes) {
-                Ok(chord) => {
-                    let mut preset = Preset::new(name, chord);
-                    preset.name = preset.name.trim().to_string();
-                    if preset.validate().is_ok() {
-                        imported_presets.push(preset);
-                    } else {
-                        report.warn(format!(
-                            "Shortcut '{}' was invalid and skipped.",
-                            preset.name
-                        ));
-                    }
-                }
-                Err(error) => report.warn(format!(
-                    "Shortcut '{name}' could not be decoded ({error}); skipped."
-                )),
-            }
-        }
-        if imported_presets.len() > MAX_PRESETS {
-            report.warn(format!(
-                "Only the first {MAX_PRESETS} shortcuts were imported."
-            ));
-            imported_presets.truncate(MAX_PRESETS);
-        }
-        if !imported_presets.is_empty() {
-            let count = imported_presets.len();
-            config.presets = imported_presets;
-            report.note(report.imported_presets(count));
-        } else {
-            report.warn("No shortcut could be imported; the built-in defaults are kept.");
-        }
-    } else {
-        report.note("No shortcut section in the old file; the built-in defaults are kept.");
-    }
-
-    config.validate()?;
-    Ok(ImportedConfig { config, report })
-}
-
 pub const CHORD_KEY_LIMIT: usize = MAX_CHORD_KEYS;
 
 #[cfg(test)]
@@ -533,29 +344,6 @@ mod tests {
     use super::*;
     use crate::protocol::modifier;
     use crate::shortcut::Chord;
-
-    #[cfg(feature = "legacy-yaml")]
-    const LEGACY: &str = r#"
-camera_config:
-  connected: false
-  device_No: 0
-  device_name:
-  - USB Video
-  - OBS Virtual Camera
-  resolution_X: 1360
-  resolution_Y: 768
-  startup_autoConnect: false
-config:
-  hide_mouse: true
-  mouse_jump_frame_count: 20
-shortcut_key:
-  shortcut_key_hidcode:
-  - [1, 0, 5, 0, 76, 0]
-  - [1, 0, 4, 0, 43, 0]
-  shortcut_key_name:
-  - Ctrl+Alt+Del
-  - Alt+Tab
-"#;
 
     #[test]
     fn default_config_validates() {
@@ -667,70 +455,6 @@ shortcut_key:
         let mut config = Config::default();
         config.presets[0].name = String::new();
         assert!(matches!(config.validate(), Err(ConfigError::Invalid(_))));
-    }
-
-    #[cfg(feature = "legacy-yaml")]
-    #[test]
-    fn legacy_yaml_import_converts_camera_and_shortcuts() {
-        let imported = import_legacy_yaml(LEGACY).expect("import");
-        assert_eq!(imported.config.video.width, 1360);
-        assert_eq!(imported.config.video.height, 768);
-        assert_eq!(
-            imported.config.video.device_name.as_deref(),
-            Some("USB Video")
-        );
-        assert!(!imported.config.video.autoconnect);
-        assert_eq!(imported.config.presets.len(), 2);
-        assert_eq!(imported.config.presets[0].name, "Ctrl+Alt+Del");
-        assert_eq!(
-            imported.config.presets[0].chord.payload().to_string(),
-            "01 00 05 00 4C 00 00 00 00 00"
-        );
-        assert!(!imported.report.notes.is_empty());
-        assert!(!imported.report.warnings.is_empty());
-    }
-
-    #[cfg(feature = "legacy-yaml")]
-    #[test]
-    fn legacy_import_keeps_defaults_when_shortcuts_are_missing() {
-        let imported =
-            import_legacy_yaml("camera_config:\n  resolution_X: 1280\n").expect("import");
-        assert_eq!(imported.config.presets.len(), 10);
-        assert_eq!(imported.config.video.height, 1080);
-        assert!(imported
-            .report
-            .notes
-            .iter()
-            .any(|note| note.contains("built-in defaults")));
-    }
-
-    #[cfg(feature = "legacy-yaml")]
-    #[test]
-    fn legacy_import_reports_broken_shortcuts_without_failing() {
-        let yaml = r#"
-shortcut_key:
-  shortcut_key_hidcode:
-  - [2, 0, 0, 0, 0, 0]
-  - [1, 0, 1, 0, 4, 0]
-  shortcut_key_name:
-  - Broken
-  - Good
-"#;
-        let imported = import_legacy_yaml(yaml).expect("import");
-        assert_eq!(imported.config.presets.len(), 1);
-        assert_eq!(imported.config.presets[0].name, "Good");
-        assert!(imported
-            .report
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("Broken")));
-    }
-
-    #[cfg(feature = "legacy-yaml")]
-    #[test]
-    fn legacy_import_of_empty_document_yields_defaults() {
-        let imported = import_legacy_yaml("").expect("import");
-        assert_eq!(imported.config, Config::default());
     }
 
     #[test]

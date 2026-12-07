@@ -70,8 +70,6 @@ pub enum PlatformCommand {
     SaveConfig(Box<Config>),
     /// Like `SaveConfig`, but may replace an unreadable file and clears that protection.
     SaveConfigExplicit(Box<Config>),
-    /// Ask the user for the previous client's `config.yaml`.
-    ImportLegacyConfig,
     ImportJsonConfig,
     ExportJsonConfig(Box<Config>),
     ReadClipboard,
@@ -125,7 +123,7 @@ pub enum PlatformEvent {
         total: u32,
     },
     TaskFinished(TaskOutcome),
-    /// Legacy YAML was imported; the UI decides whether to keep it.
+    /// A configuration file was imported; the UI applies it and decides whether to keep it.
     ConfigImported {
         config: Box<Config>,
         report: Box<MigrationReport>,

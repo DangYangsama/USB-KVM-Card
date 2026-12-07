@@ -133,39 +133,6 @@ impl DesktopBackend {
         }
     }
 
-    /// Legacy YAML import; the parser itself is feature gated in `kvm-core`.
-    fn import_legacy(&mut self) {
-        self.import_config(|bus| {
-            let Some(path) = rfd::FileDialog::new()
-                .set_title("Select the old config.yaml")
-                .add_filter("YAML configuration", &["yaml", "yml"])
-                .pick_file()
-            else {
-                return;
-            };
-            let text = match std::fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(error) => {
-                    bus.push(PlatformEvent::ConfigImportFailed(format!(
-                        "cannot read {}: {error}",
-                        path.display()
-                    )));
-                    return;
-                }
-            };
-            match kvm_core::config::import_legacy_yaml(&text) {
-                Ok(imported) => bus.push(PlatformEvent::ConfigImported {
-                    config: Box::new(imported.config),
-                    report: Box::new(imported.report),
-                }),
-                Err(error) => bus.push(PlatformEvent::ConfigImportFailed(format!(
-                    "{} is not a supported configuration: {error}",
-                    path.display()
-                ))),
-            }
-        });
-    }
-
     /// JSON import: the shared format, so desktop and Web configs are interchangeable.
     fn import_json(&mut self) {
         self.import_config(|bus| {
@@ -361,7 +328,6 @@ impl PlatformBackend for DesktopBackend {
             PlatformCommand::Screenshot => self.screenshot(),
             PlatformCommand::SaveConfig(config) => self.config.save(*config, false),
             PlatformCommand::SaveConfigExplicit(config) => self.config.save(*config, true),
-            PlatformCommand::ImportLegacyConfig => self.import_legacy(),
             PlatformCommand::ImportJsonConfig => self.import_json(),
             PlatformCommand::ExportJsonConfig(config) => self.export_config(*config),
             PlatformCommand::ReadClipboard => {

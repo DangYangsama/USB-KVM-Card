@@ -113,24 +113,6 @@ impl Chord {
         }
         Ok(())
     }
-
-    /// Legacy six-byte HID array, e.g. `[1, 0, 5, 0, 76, 0]` for Ctrl+Alt+Del.
-    pub fn from_legacy_report(bytes: &[u8]) -> Result<Self, ChordError> {
-        if bytes.len() < 4 {
-            return Err(ChordError::LegacyTooShort(bytes.len()));
-        }
-        if bytes[0] != protocol::command::KEYBOARD {
-            return Err(ChordError::LegacyNotKeyboard(bytes[0]));
-        }
-        let modifiers = bytes[2];
-        let keys = bytes[4.min(bytes.len())..]
-            .iter()
-            .copied()
-            .filter(|usage| *usage != 0);
-        let chord = Self::new(modifiers, keys);
-        chord.validate()?;
-        Ok(chord)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -139,10 +121,6 @@ pub enum ChordError {
     TooManyKeys(usize),
     #[error("HID usage {0:#04X} cannot be used as an ordinary chord key")]
     InvalidUsage(u8),
-    #[error("legacy chord report has only {0} bytes")]
-    LegacyTooShort(usize),
-    #[error("legacy chord report does not start with the keyboard command (found {0:#04X})")]
-    LegacyNotKeyboard(u8),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,36 +193,30 @@ mod tests {
     }
 
     #[test]
-    fn legacy_reports_round_trip() {
-        // Straight from Data/config.yaml.
-        let legacy: [(u8, [u8; 6]); 10] = [
-            (0, [1, 0, 5, 0, 76, 0]),
-            (1, [1, 0, 4, 0, 43, 0]),
-            (2, [1, 0, 3, 0, 41, 0]),
-            (3, [1, 0, 4, 0, 61, 0]),
-            (4, [1, 0, 8, 0, 8, 0]),
-            (5, [1, 0, 8, 0, 21, 0]),
-            (6, [1, 0, 8, 0, 70, 0]),
-            (7, [1, 0, 8, 0, 72, 0]),
-            (8, [1, 0, 2, 0, 67, 0]),
-            (9, [1, 0, 4, 0, 44, 0]),
+    fn default_presets_keep_the_historical_reports() {
+        // Six-byte keyboard reports the previous client stored in `Data/config.yaml`:
+        // `[command, 0, modifiers, 0, key, 0]`.
+        let historical: [[u8; 6]; 10] = [
+            [1, 0, 5, 0, 76, 0],
+            [1, 0, 4, 0, 43, 0],
+            [1, 0, 3, 0, 41, 0],
+            [1, 0, 4, 0, 61, 0],
+            [1, 0, 8, 0, 8, 0],
+            [1, 0, 8, 0, 21, 0],
+            [1, 0, 8, 0, 70, 0],
+            [1, 0, 8, 0, 72, 0],
+            [1, 0, 2, 0, 67, 0],
+            [1, 0, 4, 0, 44, 0],
         ];
         let defaults = default_presets();
-        for (index, bytes) in legacy {
-            let chord = Chord::from_legacy_report(&bytes).expect("chord");
-            assert_eq!(chord, defaults[index as usize].chord);
-            assert_eq!(chord.payload().byte(0), 1);
+        assert_eq!(defaults.len(), historical.len());
+        for (preset, bytes) in defaults.iter().zip(historical) {
+            let chord = Chord::new(bytes[2], bytes[4..].iter().copied());
+            assert_eq!(preset.chord, chord);
+            assert_eq!(chord.payload().byte(0), protocol::command::KEYBOARD);
         }
         assert_eq!(defaults[0].chord.label(), "Ctrl+Alt+Del");
         assert_eq!(defaults[1].chord.label(), "Alt+Tab");
-    }
-
-    #[test]
-    fn legacy_report_must_be_a_keyboard_report() {
-        assert_eq!(
-            Chord::from_legacy_report(&[2, 0, 0, 0, 0, 0]),
-            Err(ChordError::LegacyNotKeyboard(2))
-        );
     }
 
     #[test]

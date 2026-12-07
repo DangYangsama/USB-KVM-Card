@@ -870,10 +870,6 @@ impl KvmApp {
                     self.backend_send(PlatformCommand::ImportJsonConfig);
                     *close = true;
                 }
-                if widgets::secondary_button(ui, &self.theme, "Import legacy YAML…").clicked() {
-                    self.backend_send(PlatformCommand::ImportLegacyConfig);
-                    *close = true;
-                }
             });
         });
         ui.add_space(6.0);
@@ -1283,7 +1279,7 @@ impl KvmApp {
         ui.label(
             RichText::new(
                 "The imported values are already applied and written to the new JSON \
-                 configuration. A legacy YAML file is only ever read, never modified.",
+                 configuration.",
             )
             .color(palette.text_muted)
             .size(12.0),
