@@ -735,7 +735,7 @@ mod tests {
                             Some('\\') => key.push('\\'),
                             Some('"') => key.push('"'),
                             Some('\'') => key.push('\''),
-                            Some('\n') => {
+                            Some('\n' | '\r') => {
                                 while chars.get(position + 1).is_some_and(|ch| ch.is_whitespace()) {
                                     position += 1;
                                 }
