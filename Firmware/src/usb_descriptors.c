@@ -153,17 +153,17 @@ static const uint8_t controlled_product[] = {
     't', 0, 'r', 0, 'o', 0, 'l', 0, 'l', 0, 'e', 0, 'd', 0,
 };
 
-_Static_assert(sizeof(controller_config) == 0x29, "USB1 config length");
-_Static_assert(sizeof(controlled_config_dual) == 0x54, "USB2 dual config length");
-_Static_assert(sizeof(controlled_config_boot) == 0x3b, "USB2 boot-only config length");
-_Static_assert(sizeof(controlled_config_abs) == 0x3b, "USB2 abs-only config length");
-_Static_assert(sizeof(controller_report) == 0x22, "USB1 report descriptor length");
-_Static_assert(sizeof(keyboard_report) == 0x3e, "USB2 keyboard descriptor length");
-_Static_assert(sizeof(rel_mouse_report) == 0x34, "USB2 relative mouse descriptor length");
-_Static_assert(sizeof(abs_mouse_report) == 0x48, "USB2 absolute mouse descriptor length");
-_Static_assert(THIRD_HID_OFFSET + HID_DESCRIPTOR_SIZE + 7 == 0x54, "USB2 HID offsets");
+_Static_assert(sizeof(controller_config) == 0x29, "controller config length");
+_Static_assert(sizeof(controlled_config_dual) == 0x54, "controlled dual config length");
+_Static_assert(sizeof(controlled_config_boot) == 0x3b, "controlled boot-only config length");
+_Static_assert(sizeof(controlled_config_abs) == 0x3b, "controlled abs-only config length");
+_Static_assert(sizeof(controller_report) == 0x22, "controller report descriptor length");
+_Static_assert(sizeof(keyboard_report) == 0x3e, "controlled keyboard descriptor length");
+_Static_assert(sizeof(rel_mouse_report) == 0x34, "controlled relative mouse descriptor length");
+_Static_assert(sizeof(abs_mouse_report) == 0x48, "controlled absolute mouse descriptor length");
+_Static_assert(THIRD_HID_OFFSET + HID_DESCRIPTOR_SIZE + 7 == 0x54, "controlled HID offsets");
 
-/* Written by the main loop before USB2 re-enumerates and read from the USB2 ISR. */
+/* Written by the main loop before the controlled port re-enumerates and read from its ISR. */
 static volatile uint8_t controlled_topology = USB_TOPOLOGY_DUAL;
 
 void usb_descriptors_set_topology(uint8_t topology)

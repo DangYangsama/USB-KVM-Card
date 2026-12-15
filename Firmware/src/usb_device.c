@@ -52,12 +52,26 @@ typedef struct {
     volatile uint8_t *tx_length;
 } UsbEndpoint;
 
+#ifndef KVM_USB_CONTROLLER_PORT
+#define KVM_USB_CONTROLLER_PORT 1
+#endif
+
+#if KVM_USB_CONTROLLER_PORT != 1 && KVM_USB_CONTROLLER_PORT != 2
+#error "KVM_USB_CONTROLLER_PORT must be 1 (USB1=controller, USB2=controlled) or 2 (USB2=controller, USB1=controlled)"
+#endif
+
 typedef struct {
+    volatile uint8_t *ctrl;
+    volatile uint8_t *dev_ctrl;
+    volatile uint8_t *int_en;
     volatile uint8_t *flags;
     volatile uint8_t *status;
     volatile uint8_t *misc;
     volatile uint8_t *address;
     volatile uint8_t *rx_length;
+    uint16_t dp_pu_mask;
+    IRQn_Type irq;
+    void (*device_init)(void);
     UsbDma *dma;
     UsbControl *setup;
     UsbEndpoint ep[EP_SHARED + 1];
@@ -69,7 +83,7 @@ static UsbDma usb2_dma __attribute__((aligned(4)));
 static UsbControl usb1_setup;
 static UsbControl usb2_setup;
 
-/* Staged by CMD_MOUSE_CFG from the USB1 ISR. */
+/* Staged by CMD_MOUSE_CFG from the controller USB ISR. */
 static volatile bool topology_pending;
 static volatile bool mouse_protocol_dirty;
 static volatile uint8_t requested_topology = USB_TOPOLOGY_DUAL;
@@ -89,19 +103,32 @@ typedef struct __attribute__((aligned(4))) {
 #define ENDPOINT(prefix, n) {&R8_##prefix##n##_CTRL, &R8_##prefix##n##_T_LEN}
 
 static const UsbPort usb1 = {
+    .ctrl = &R8_USB_CTRL, .dev_ctrl = &R8_UDEV_CTRL, .int_en = &R8_USB_INT_EN,
     .flags = &R8_USB_INT_FG, .status = &R8_USB_INT_ST, .misc = &R8_USB_MIS_ST,
     .address = &R8_USB_DEV_AD, .rx_length = &R8_USB_RX_LEN,
+    .dp_pu_mask = RB_PIN_USB_DP_PU, .irq = USB_IRQn, .device_init = USB_DeviceInit,
     .dma = &usb1_dma, .setup = &usb1_setup,
     .ep = {ENDPOINT(UEP, 0), ENDPOINT(UEP, 1), ENDPOINT(UEP, 2), ENDPOINT(UEP, 3), ENDPOINT(UEP, 4)},
+    .controlled = (KVM_USB_CONTROLLER_PORT == 2),
 };
 
 static const UsbPort usb2 = {
+    .ctrl = &R8_USB2_CTRL, .dev_ctrl = &R8_U2DEV_CTRL, .int_en = &R8_USB2_INT_EN,
     .flags = &R8_USB2_INT_FG, .status = &R8_USB2_INT_ST, .misc = &R8_USB2_MIS_ST,
     .address = &R8_USB2_DEV_AD, .rx_length = &R8_USB2_RX_LEN,
+    .dp_pu_mask = RB_PIN_USB2_DP_PU, .irq = USB2_IRQn, .device_init = USB2_DeviceInit,
     .dma = &usb2_dma, .setup = &usb2_setup,
     .ep = {ENDPOINT(U2EP, 0), ENDPOINT(U2EP, 1), ENDPOINT(U2EP, 2), ENDPOINT(U2EP, 3), ENDPOINT(U2EP, 4)},
-    .controlled = true,
+    .controlled = (KVM_USB_CONTROLLER_PORT == 1),
 };
+
+#if KVM_USB_CONTROLLER_PORT == 1
+static const UsbPort *const controller_port = &usb1;
+static const UsbPort *const controlled_port = &usb2;
+#else
+static const UsbPort *const controller_port = &usb2;
+static const UsbPort *const controlled_port = &usb1;
+#endif
 
 static uint8_t *out_buffer(const UsbPort *port, uint8_t endpoint)
 {
@@ -194,13 +221,13 @@ static uint8_t interface_report_length(uint8_t interface)
 
 void kvm_usb_send_reply(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
 {
-    send_input(&usb1, EP_COMMAND, report, KVM_COMMAND_REPORT_SIZE);
+    send_input(controller_port, EP_COMMAND, report, KVM_COMMAND_REPORT_SIZE);
 }
 
 void kvm_usb_send_keyboard(const uint8_t report[KVM_KEYBOARD_REPORT_SIZE])
 {
-    send_input(&usb2, EP_KEYBOARD, report, KVM_KEYBOARD_REPORT_SIZE);
-    cache_report(&usb2_setup, USB_IF_KEYBOARD, report, KVM_KEYBOARD_REPORT_SIZE);
+    send_input(controlled_port, EP_KEYBOARD, report, KVM_KEYBOARD_REPORT_SIZE);
+    cache_report(controlled_port->setup, USB_IF_KEYBOARD, report, KVM_KEYBOARD_REPORT_SIZE);
 }
 
 void kvm_usb_send_mouse(const uint8_t report[KVM_MOUSE_REPORT_SIZE])
@@ -208,8 +235,8 @@ void kvm_usb_send_mouse(const uint8_t report[KVM_MOUSE_REPORT_SIZE])
     if (usb_descriptors_topology() == USB_TOPOLOGY_BOOT_ONLY) {
         return;
     }
-    send_input(&usb2, EP_MOUSE, report, KVM_MOUSE_REPORT_SIZE);
-    cache_report(&usb2_setup,
+    send_input(controlled_port, EP_MOUSE, report, KVM_MOUSE_REPORT_SIZE);
+    cache_report(controlled_port->setup,
                  usb_descriptors_topology() == USB_TOPOLOGY_ABS_ONLY ? USB_IF_MOUSE : USB_IF_ABS_MOUSE,
                  report, KVM_MOUSE_REPORT_SIZE);
 }
@@ -221,12 +248,12 @@ void kvm_usb_send_mouse_relative(const uint8_t report[KVM_MOUSE_REL_REPORT_SIZE]
     }
     uint8_t length = KVM_MOUSE_REL_REPORT_SIZE;
     /* Strict 3-byte report for legacy BIOSes in Boot protocol. */
-    if (usb2_setup.protocol[mouse_interface()] == HID_PROTOCOL_BOOT &&
+    if (controlled_port->setup->protocol[mouse_interface()] == HID_PROTOCOL_BOOT &&
         (mouse_flags & USB_MOUSE_FLAG_STRICT_3BYTE) != 0) {
         length = 3;
     }
-    send_input(&usb2, EP_MOUSE_REL, report, length);
-    cache_report(&usb2_setup, USB_IF_MOUSE, report, length);
+    send_input(controlled_port, EP_MOUSE_REL, report, length);
+    cache_report(controlled_port->setup, USB_IF_MOUSE, report, length);
 }
 
 uint8_t kvm_usb_mouse_protocol(void)
@@ -234,15 +261,15 @@ uint8_t kvm_usb_mouse_protocol(void)
     if (usb_descriptors_topology() == USB_TOPOLOGY_ABS_ONLY) {
         return HID_PROTOCOL_REPORT;
     }
-    return usb2_setup.protocol[mouse_interface()];
+    return controlled_port->setup->protocol[mouse_interface()];
 }
 
 KvmUsbState kvm_usb_state(void)
 {
-    if (usb2_setup.configuration == 0) {
+    if (controlled_port->setup->configuration == 0) {
         return KVM_USB_UNCONFIGURED;
     }
-    if ((R8_USB2_MIS_ST & RB_UMS_SUSPEND) != 0) {
+    if ((*controlled_port->misc & RB_UMS_SUSPEND) != 0) {
         return KVM_USB_SUSPENDED;
     }
     return kvm_usb_mouse_protocol() == HID_PROTOCOL_BOOT ? KVM_USB_BOOT : KVM_USB_REPORT;
@@ -269,8 +296,8 @@ void kvm_usb_get_status(uint8_t *topology, uint8_t *flags, uint8_t *mouse_protoc
     *topology = active_topology();
     *flags = active_flags();
     *mouse_protocol = kvm_usb_mouse_protocol();
-    *keyboard_protocol = usb2_setup.protocol[USB_IF_KEYBOARD];
-    *configured = usb2_setup.configuration != 0 && !topology_pending;
+    *keyboard_protocol = controlled_port->setup->protocol[USB_IF_KEYBOARD];
+    *configured = controlled_port->setup->configuration != 0 && !topology_pending;
 }
 
 bool kvm_usb_take_protocol_change(void)
@@ -319,13 +346,13 @@ void kvm_usb_configure(uint8_t topology, uint8_t flags)
     topology_pending = true;
 }
 
-static void usb2_disconnect(void)
+static void port_disconnect(const UsbPort *port)
 {
-    R8_USB2_INT_EN = 0;
-    R8_USB2_CTRL &= ~RB_UC_DEV_PU_EN;
-    R8_U2DEV_CTRL = RB_UD_PD_DIS;
-    R16_PIN_ANALOG_IE &= ~RB_PIN_USB2_DP_PU;
-    R8_USB2_INT_FG = 0xFF;
+    *port->int_en = 0;
+    *port->ctrl &= ~RB_UC_DEV_PU_EN;
+    *port->dev_ctrl = RB_UD_PD_DIS;
+    R16_PIN_ANALOG_IE &= ~port->dp_pu_mask;
+    *port->flags = 0xFF;
 }
 
 void kvm_usb_poll(void)
@@ -334,10 +361,10 @@ void kvm_usb_poll(void)
         if ((uint32_t)(board_ticks() - disconnect_tick) < 150U * BOARD_TICKS_PER_MS) {
             return;
         }
-        PFIC_DisableIRQ(USB2_IRQn);
-        USB2_DeviceInit();
-        reset_control(&usb2_setup);
-        PFIC_EnableIRQ(USB2_IRQn);
+        PFIC_DisableIRQ(controlled_port->irq);
+        controlled_port->device_init();
+        reset_control(controlled_port->setup);
+        PFIC_EnableIRQ(controlled_port->irq);
         reconnect_wait = false;
         mouse_protocol_dirty = true;
         return;
@@ -361,15 +388,15 @@ void kvm_usb_poll(void)
         return;
     }
 
-    /* Swap descriptors before the target re-enumerates; USB1 stays connected. */
-    PFIC_DisableIRQ(USB2_IRQn);
+    /* Swap descriptors before the target re-enumerates; the controller port stays connected. */
+    PFIC_DisableIRQ(controlled_port->irq);
     usb_descriptors_set_topology(topology);
-    usb2_disconnect();
-    reset_control(&usb2_setup);
+    port_disconnect(controlled_port);
+    reset_control(controlled_port->setup);
     disconnect_tick = board_ticks();
     reconnect_wait = true;
     reenumerating = true;
-    PFIC_EnableIRQ(USB2_IRQn);
+    PFIC_EnableIRQ(controlled_port->irq);
     mouse_protocol_dirty = true;
 }
 
@@ -656,7 +683,7 @@ static void handle_data_out(const UsbPort *port, uint8_t endpoint)
         return;
     }
 
-    /* Legacy USB2 loopback for OUT endpoints not advertised by its descriptors. */
+    /* Legacy controlled-port loopback for OUT endpoints not advertised by its descriptors. */
     uint8_t *in = out + EP_PACKET_SIZE;
     for (uint8_t i = 0; i < length; ++i) {
         in[i] = ~out[i];

@@ -6,7 +6,7 @@
 
 enum { USB_EP0_PACKET_SIZE = 64 };
 
-/* Interface numbers of the controlled (USB2) composite device. */
+/* Interface numbers of the controlled composite device. */
 enum {
     USB_IF_KEYBOARD = 0,
     /* Relative mouse in Dual/BootOnly, absolute in AbsOnly. */
