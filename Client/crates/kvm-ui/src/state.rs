@@ -1,6 +1,6 @@
 //! UI state types driven by `egui`'s monotonic frame clock (`input.time`), not `Instant::now`.
 
-use kvm_core::{LinkState, UsbSwitchBoard2Status, UsbSwitchMode};
+use kvm_core::{LinkState, UsbSwitchMode, UsbSwitchStatus};
 
 use crate::i18n::Lang;
 
@@ -173,25 +173,19 @@ impl TaskState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UsbState {
-    /// `None` until a query has succeeded.
-    pub mode: Option<UsbSwitchMode>,
-    /// `Some(false)` once a query proved the board has no switch.
-    pub supported: Option<bool>,
+    /// Latest telemetry reported by the firmware; `None` until the first reply arrives.
+    pub status: Option<UsbSwitchStatus>,
     pub busy: bool,
     pub error: Option<String>,
-    /// Hardware revision reported by the firmware (`Some(2)` for Board2).
-    pub hw_rev: Option<u8>,
-    /// Extended telemetry populated when connected to Board2 (`hw_rev >= 2`).
-    pub board2: Option<UsbSwitchBoard2Status>,
 }
 
 impl UsbState {
-    pub fn is_board2(&self) -> bool {
-        self.hw_rev.is_some_and(|rev| rev >= 2) && self.board2.is_some()
+    pub fn mode(&self) -> Option<UsbSwitchMode> {
+        self.status.map(|status| status.mode())
     }
 
     pub fn slave_vbus_present(&self) -> Option<bool> {
-        self.board2.map(|status| status.slave_vbus_present)
+        self.status.map(|status| status.slave_vbus_present)
     }
 
     pub fn can_select_target(&self) -> bool {
@@ -199,7 +193,7 @@ impl UsbState {
     }
 
     pub fn in_cooldown(&self) -> bool {
-        self.board2.is_some_and(|status| status.cooldown)
+        self.status.is_some_and(|status| status.cooldown)
     }
 }
 

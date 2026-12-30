@@ -1208,14 +1208,6 @@ impl KvmApp {
             ui.label(RichText::new(error).color(palette.danger).size(12.0));
             ui.add_space(6.0);
         }
-        if self.usb.supported == Some(false) {
-            ui.label(
-                RichText::new(self.t("This board has no USB data switch."))
-                    .color(palette.warning)
-                    .size(12.0),
-            );
-            ui.add_space(6.0);
-        }
         ui.label(
             RichText::new(self.t(
                 "Switches the board's shared USB data port (for example a flash drive) between \
@@ -1228,7 +1220,7 @@ impl KvmApp {
         );
         ui.add_space(10.0);
 
-        if let Some(mode) = self.usb.mode {
+        if let Some(mode) = self.usb.mode() {
             ui.label(
                 RichText::new(self.lang().current(self.t(mode.label())))
                     .color(palette.text_dim)
@@ -1237,9 +1229,8 @@ impl KvmApp {
             ui.add_space(4.0);
         }
 
-        let is_board2 = self.usb.is_board2();
         let target_vbus = self.usb.slave_vbus_present();
-        let target_blocked = is_board2 && !self.usb.can_select_target();
+        let target_blocked = !self.usb.can_select_target();
 
         for (mode, hint) in [
             (
@@ -1270,22 +1261,23 @@ impl KvmApp {
                 if response.clicked() {
                     *selected = Some(mode);
                 }
-                if is_board2 && mode == UsbSwitchMode::Controlled {
-                    let vbus_on = target_vbus == Some(true);
-                    let badge = if vbus_on {
-                        self.t("Target 5V present")
-                    } else {
-                        self.t("Target 5V absent (USB2 unplugged or powered off)")
-                    };
-                    ui.label(
-                        RichText::new(badge)
-                            .color(if vbus_on {
-                                palette.success
-                            } else {
-                                palette.warning
-                            })
-                            .size(11.0),
-                    );
+                if mode == UsbSwitchMode::Controlled {
+                    if let Some(vbus_on) = target_vbus {
+                        let badge = if vbus_on {
+                            self.t("Target 5V present")
+                        } else {
+                            self.t("Target 5V absent (USB2 unplugged or powered off)")
+                        };
+                        ui.label(
+                            RichText::new(badge)
+                                .color(if vbus_on {
+                                    palette.success
+                                } else {
+                                    palette.warning
+                                })
+                                .size(11.0),
+                        );
+                    }
                 }
             });
             ui.label(
@@ -1321,8 +1313,7 @@ impl KvmApp {
                 let can_apply = selected.is_some()
                     && !blocked_selection
                     && !self.usb.busy
-                    && !self.usb.in_cooldown()
-                    && self.usb.supported != Some(false);
+                    && !self.usb.in_cooldown();
                 ui.add_enabled_ui(can_apply, |ui| {
                     if widgets::primary_button(ui, &self.theme, self.t("Apply")).clicked() {
                         if let Some(mode) = *selected {

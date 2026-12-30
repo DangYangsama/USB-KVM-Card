@@ -27,24 +27,20 @@
 - 按接口隔离 HID 状态，支持 `GET/SET_PROTOCOL`、`GET/SET_IDLE`、`GET_REPORT`，复位与重新配置默认回到 Report 协议。
 - 10 字节命令协议，支持键盘、相对/绝对鼠标、鼠标配置查询、LED、复位、WS2812B 灯珠与 USB 切换。
 - 可选 `Dual / BootOnly / AbsOnly` 受控侧拓扑，切换时仅重新枚举被控端 USB，控制端全程在线；拓扑可写入 DataFlash 掉电保存。
-- UART1 115200 调试日志；可选硬件 USB 数据切换。
+- UART1 115200 调试日志；Board2 硬件 USB 数据切换（双 LM73100 + TS3USB221A 冷切换与掉电保护）。
 - PA13 WS2812B 自治灯效：目标机状态呼吸、键鼠唤醒彩虹及锁定键 / USB 切换 / 拓扑重枚举提示。
 
 ## 快速开始
 
 ### 1. 固件
 
-需要 [PlatformIO](https://platformio.org/)。默认构建环境为 **`ch582f_board2`**（Board2 硬件：`KVM_BOARD_REV=2`，`KVM_USB_CONTROLLER_PORT=2`）；如需编译旧版 Board1，可显式指定环境：
+需要 [PlatformIO](https://platformio.org/)。默认构建环境为 **`ch582f`**（Board2 硬件，默认 `-DKVM_USB_CONTROLLER_PORT=2`；如需调换 USB1/USB2 角色可在 `platformio.ini` 中将 `KVM_USB_CONTROLLER_PORT` 改为 `1`）：
 
 ```bash
 cd Firmware
-pio run                            # 默认编译 Board2 (ch582f_board2)
+pio run
 # 连接 WCH-Link 等下载器后烧录：
 pio run -t upload
-
-# 旧版 Board1 兼容编译：
-pio run -e ch582f                  # Board1（USB1 控制端 / USB2 被控端）
-pio run -e ch582f_usb2_controller  # Board1（USB2 控制端 / USB1 被控端）
 ```
 
 ### 2. 客户端
@@ -103,12 +99,11 @@ cargo run --release -p kvm-desktop
 
 `CMD_MOUSE_CFG (8)` 帧：`B[2]=0x00` 查询，`B[2]=0x01` 设置（`B[3]=topology`, `B[4]=flags`），应答 `B[2]=0x80`, `B[3]=topology`, `B[4]=flags`, `B[5]=mouse_proto`, `B[6]=kb_proto`, `B[7]=configured`。`topology`：`0` Dual、`1` BootOnly、`2` AbsOnly；`flags`：`bit0` Boot 模式只发 3 字节，`bit1` 写入 DataFlash。
 
-`CMD_USB_SWITCH (6)` 帧：`B[2]=0` 断开、`1` 控制端（Master）、`2` 被控端（Slave）、`3` 查询。状态帧 `B[2]=3`, `B[3]=power`, `B[4]=select`, `B[5]=enable`, `B[6]=hw_rev`（`0` 不支持、`1` Board1、`2` Board2）。当 `hw_rev == 2`（Board2）时，扩展字段 `B[7]=hw_flags`（`bit0` `PA4`/`U6`、`bit1` `PA5`/`U8`、`bit2` `PB4` 消抖 `SLV_VBUS`、`bit3` `busy`、`bit4` `cooldown`）、`B[8]=state_cfg`（`bits 0..1` `target_mode`、`bits 2..4` `fsm_phase`、`bits 5..7` 预留 `t2_preset`）、`B[9]=diag`（`bits 0..3` `last_error`：`0=OK, 1=NO_SLAVE_VBUS, 2=BUSY, 3=SLV_VBUS_LOST, 4=INVALID_ARG`；`bits 4..7` 4-bit 递增 `event_seq`），且状态变化、拒切与掉电保护时由固件主动推送。
+`CMD_USB_SWITCH (6)` 帧：`B[2]=0` 断开、`1` 控制端（Master）、`2` 被控端（Slave）、`3` 查询。状态帧 `B[2]=3`, `B[3]=power`, `B[4]=select`, `B[5]=enable`, `B[6]=2`（Board2）, `B[7]=hw_flags`（`bit0` `PA4`/`U6`、`bit1` `PA5`/`U8`、`bit2` `PB4` 消抖 `SLV_VBUS`、`bit3` `busy`、`bit4` `cooldown`）、`B[8]=state_cfg`（`bits 0..1` `target_mode`、`bits 2..4` `fsm_phase`、`bits 5..7` 预留 `t2_preset`）、`B[9]=diag`（`bits 0..3` `last_error`：`0=OK, 1=NO_SLAVE_VBUS, 2=BUSY, 3=SLV_VBUS_LOST, 4=INVALID_ARG`；`bits 4..7` 4-bit 递增 `event_seq`），且状态变化、拒切与掉电保护时由固件主动推送。
 
-板级引脚：
+板级引脚（Board2）：
 - 公共：WS2812B 数据 `PA13`；UART1 调试口 `PA8`/`PA9`（波特率 `115200`）。
-- **Board2**（默认 `ch582f_board2`）：双 `CH334F` 端口映射为 `USB2`（`PB13/PB12`）控制端、`USB1`（`PB11/PB10`）被控端；PER USB 切换使用 `PA4`（`U6`/`MST_VBUS` 理想二极管使能）、`PA5`（`U8`/`SLV_VBUS` 使能）、`PA14`（`U4 TS3USB221A S`）、`PA15`（`U4 OE#`）、`PB4`（`SLV_VBUS` 1:1 分压浮空输入检测）。采用 Break-Before-Make 冷切换（`T1=10 ms / T2=200 ms / T3=30 ms / T4=350 ms`）与 `PB4` 20 ms 消抖掉电安全断开保护。
-- **Board1**（`ch582f` / `ch582f_usb2_controller`）：单路切换 `PB4`（电源）、`PB7`（选择）、`PA12`（使能）。
+- USB 与 PER 切换：双 `CH334F` 端口默认映射为 `USB2`（`PB13/PB12`）控制端、`USB1`（`PB11/PB10`）被控端（可通过 `-DKVM_USB_CONTROLLER_PORT` 配置）；PER USB 切换使用 `PA4`（`U6`/`MST_VBUS` 理想二极管使能）、`PA5`（`U8`/`SLV_VBUS` 使能）、`PA14`（`U4 TS3USB221A S`）、`PA15`（`U4 OE#`）、`PB4`（`SLV_VBUS` 1:1 分压浮空输入检测）。采用 Break-Before-Make 冷切换（`T1=10 ms / T2=200 ms / T3=30 ms / T4=350 ms`）与 `PB4` 20 ms 消抖掉电安全断开保护。
 
 ### WS2812B 灯效
 

@@ -382,9 +382,14 @@ impl UsbSwitchError {
     }
 }
 
-/// Extended PER USB switch telemetry reported by Board2 (`hw_rev >= 2`).
+/// PER USB switch telemetry reported by the Board2 firmware (`hw_rev == 2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UsbSwitchBoard2Status {
+pub struct UsbSwitchStatus {
+    pub power: bool,
+    /// Selection line (`S`/`PA14`: false = Master 1D, true = Slave 2D).
+    pub select: bool,
+    /// Enable line, active low (`OE#`/`PA15`: false = enabled, true = Hi-Z).
+    pub enable: bool,
     pub master_power: bool,
     pub slave_power: bool,
     pub slave_vbus_present: bool,
@@ -396,65 +401,15 @@ pub struct UsbSwitchBoard2Status {
     pub event_seq: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UsbSwitchStatus {
-    pub power: bool,
-    /// Selection line (`IN` on Board1, `S`/`PA14` on Board2).
-    pub select: bool,
-    /// Enable line, active low (`EN#` on Board1, `OE#`/`PA15` on Board2).
-    pub enable: bool,
-    /// False when this board has no switch fitted.
-    pub supported: bool,
-    /// Hardware revision (`0` = unsupported, `1` = Board1, `2` = Board2).
-    pub hw_rev: u8,
-    /// Extended telemetry populated only when `hw_rev >= 2`.
-    pub board2: Option<UsbSwitchBoard2Status>,
-}
-
 impl UsbSwitchStatus {
-    /// High enable means both sides are detached; otherwise `select` picks the owner.
-    pub fn mode(&self) -> Option<UsbSwitchMode> {
-        if !self.supported {
-            return None;
-        }
-        Some(if self.enable {
+    /// High `OE#` means both sides are detached; otherwise `S` picks the owner.
+    pub const fn mode(&self) -> UsbSwitchMode {
+        if self.enable {
             UsbSwitchMode::Disconnected
         } else if self.select {
             UsbSwitchMode::Controlled
         } else {
             UsbSwitchMode::Controller
-        })
-    }
-
-    pub const fn is_board2(&self) -> bool {
-        self.hw_rev >= 2 && self.board2.is_some()
-    }
-
-    pub const fn slave_vbus_present(&self) -> Option<bool> {
-        match self.board2 {
-            Some(status) => Some(status.slave_vbus_present),
-            None => None,
-        }
-    }
-
-    pub const fn is_busy(&self) -> bool {
-        match self.board2 {
-            Some(status) => status.busy,
-            None => false,
-        }
-    }
-
-    pub const fn is_cooldown(&self) -> bool {
-        match self.board2 {
-            Some(status) => status.cooldown,
-            None => false,
-        }
-    }
-
-    pub const fn last_error(&self) -> UsbSwitchError {
-        match self.board2 {
-            Some(status) => status.last_error,
-            None => UsbSwitchError::None,
         }
     }
 }
@@ -612,33 +567,29 @@ pub fn parse_payload(payload: &[u8; PAYLOAD_LEN]) -> Result<Reply, ReplyError> {
                     field: payload[2],
                 });
             }
-            let hw_rev = payload[6];
-            let board2 = if hw_rev >= 2 {
-                let flags = payload[7];
-                let state_cfg = payload[8];
-                let diag = payload[9];
-                Some(UsbSwitchBoard2Status {
-                    master_power: flags & 0x01 != 0,
-                    slave_power: flags & 0x02 != 0,
-                    slave_vbus_present: flags & 0x04 != 0,
-                    busy: flags & 0x08 != 0,
-                    cooldown: flags & 0x10 != 0,
-                    target_mode: UsbSwitchMode::from_byte(state_cfg & 0x03)
-                        .unwrap_or(UsbSwitchMode::Disconnected),
-                    phase: UsbSwitchPhase::from_byte((state_cfg >> 2) & 0x07),
-                    last_error: UsbSwitchError::from_byte(diag & 0x0F),
-                    event_seq: (diag >> 4) & 0x0F,
-                })
-            } else {
-                None
-            };
+            if payload[6] != 2 {
+                return Err(ReplyError::UnexpectedField {
+                    command: command::USB_SWITCH,
+                    field: payload[6],
+                });
+            }
+            let flags = payload[7];
+            let state_cfg = payload[8];
+            let diag = payload[9];
             Ok(Reply::UsbSwitch(UsbSwitchStatus {
                 power: payload[3] != 0,
                 select: payload[4] != 0,
                 enable: payload[5] != 0,
-                supported: hw_rev != 0,
-                hw_rev,
-                board2,
+                master_power: flags & 0x01 != 0,
+                slave_power: flags & 0x02 != 0,
+                slave_vbus_present: flags & 0x04 != 0,
+                busy: flags & 0x08 != 0,
+                cooldown: flags & 0x10 != 0,
+                target_mode: UsbSwitchMode::from_byte(state_cfg & 0x03)
+                    .unwrap_or(UsbSwitchMode::Disconnected),
+                phase: UsbSwitchPhase::from_byte((state_cfg >> 2) & 0x07),
+                last_error: UsbSwitchError::from_byte(diag & 0x0F),
+                event_seq: (diag >> 4) & 0x0F,
             }))
         }
         command::MOUSE_CONFIG => {
@@ -914,14 +865,14 @@ mod tests {
         raw[0] = 6;
         raw[2] = 3;
         raw[3] = 1;
-        raw[6] = 1;
+        raw[6] = 2;
 
         raw[5] = 1;
         let status = match parse_reply(&raw) {
             Ok(Reply::UsbSwitch(status)) => status,
             other => panic!("unexpected reply {other:?}"),
         };
-        assert_eq!(status.mode(), Some(UsbSwitchMode::Disconnected));
+        assert_eq!(status.mode(), UsbSwitchMode::Disconnected);
 
         raw[5] = 0;
         raw[4] = 0;
@@ -929,52 +880,32 @@ mod tests {
             Ok(Reply::UsbSwitch(status)) => status,
             other => panic!("unexpected reply {other:?}"),
         };
-        assert_eq!(status.mode(), Some(UsbSwitchMode::Controller));
+        assert_eq!(status.mode(), UsbSwitchMode::Controller);
 
         raw[4] = 1;
         let status = match parse_reply(&raw) {
             Ok(Reply::UsbSwitch(status)) => status,
             other => panic!("unexpected reply {other:?}"),
         };
-        assert_eq!(status.mode(), Some(UsbSwitchMode::Controlled));
+        assert_eq!(status.mode(), UsbSwitchMode::Controlled);
     }
 
     #[test]
-    fn usb_switch_reply_without_hardware_support_is_explicit() {
-        let raw = [6u8, 0, 3, 0, 0, 0, 0, 0, 0, 0];
-        match parse_reply(&raw) {
-            Ok(Reply::UsbSwitch(status)) => {
-                assert!(!status.supported);
-                assert_eq!(status.hw_rev, 0);
-                assert_eq!(status.board2, None);
-                assert_eq!(status.mode(), None);
-            }
-            other => panic!("unexpected reply {other:?}"),
+    fn usb_switch_reply_with_non_board2_hw_rev_is_rejected() {
+        for hw_rev in [0u8, 1u8, 3u8] {
+            let raw = [6u8, 0, 3, 1, 0, 0, hw_rev, 0, 0, 0];
+            assert!(matches!(
+                parse_reply(&raw),
+                Err(ReplyError::UnexpectedField {
+                    command: 6,
+                    field,
+                }) if field == hw_rev
+            ));
         }
     }
 
     #[test]
-    fn usb_switch_board1_reply_ignores_dirty_trailing_bytes() {
-        // Legacy Board1 firmware could leave payload[7] = 1 from a prior CMD_MOUSE_CFG reply.
-        let raw = [6u8, 0, 3, 1, 0, 0, 1, 0xFF, 0xAA, 0x55];
-        match parse_reply(&raw) {
-            Ok(Reply::UsbSwitch(status)) => {
-                assert!(status.supported);
-                assert_eq!(status.hw_rev, 1);
-                assert_eq!(status.board2, None);
-                assert!(!status.is_board2());
-                assert_eq!(status.slave_vbus_present(), None);
-                assert!(!status.is_busy());
-                assert!(!status.is_cooldown());
-                assert_eq!(status.last_error(), UsbSwitchError::None);
-                assert_eq!(status.mode(), Some(UsbSwitchMode::Controller));
-            }
-            other => panic!("unexpected reply {other:?}"),
-        }
-    }
-
-    #[test]
-    fn usb_switch_board2_reply_decodes_all_telemetry_fields() {
+    fn usb_switch_reply_decodes_all_telemetry_fields() {
         // Slave connected, SLV_VBUS present, cooldown active, target=Controlled, phase=Cooldown(7),
         // t2_preset=1, last_error=SlaveVbusLost(3), event_seq=0xA.
         let flags = 0x02 | 0x04 | 0x10;
@@ -983,24 +914,16 @@ mod tests {
         let raw = [6u8, 0, 3, 1, 1, 0, 2, flags, state_cfg, diag];
         match parse_reply(&raw) {
             Ok(Reply::UsbSwitch(status)) => {
-                assert!(status.supported);
-                assert_eq!(status.hw_rev, 2);
-                assert!(status.is_board2());
-                assert_eq!(status.mode(), Some(UsbSwitchMode::Controlled));
-                assert_eq!(status.slave_vbus_present(), Some(true));
-                assert!(!status.is_busy());
-                assert!(status.is_cooldown());
-                assert_eq!(status.last_error(), UsbSwitchError::SlaveVbusLost);
-                let b2 = status.board2.expect("board2 telemetry");
-                assert!(!b2.master_power);
-                assert!(b2.slave_power);
-                assert!(b2.slave_vbus_present);
-                assert!(!b2.busy);
-                assert!(b2.cooldown);
-                assert_eq!(b2.target_mode, UsbSwitchMode::Controlled);
-                assert_eq!(b2.phase, UsbSwitchPhase::Cooldown);
-                assert_eq!(b2.last_error, UsbSwitchError::SlaveVbusLost);
-                assert_eq!(b2.event_seq, 0xA);
+                assert_eq!(status.mode(), UsbSwitchMode::Controlled);
+                assert!(!status.master_power);
+                assert!(status.slave_power);
+                assert!(status.slave_vbus_present);
+                assert!(!status.busy);
+                assert!(status.cooldown);
+                assert_eq!(status.target_mode, UsbSwitchMode::Controlled);
+                assert_eq!(status.phase, UsbSwitchPhase::Cooldown);
+                assert_eq!(status.last_error, UsbSwitchError::SlaveVbusLost);
+                assert_eq!(status.event_seq, 0xA);
             }
             other => panic!("unexpected reply {other:?}"),
         }

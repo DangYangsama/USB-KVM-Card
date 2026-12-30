@@ -26,9 +26,9 @@ const STALE_REPORT_LIMIT: usize = 128;
 /// Deadline for the MCU to restart before reopen attempts stop.
 const MCU_RECONNECT_TIMEOUT: Duration = Duration::from_millis(2500);
 const MCU_RECONNECT_INTERVAL: Duration = Duration::from_millis(150);
-/// Fallback settle time before confirming a USB switch with a query (Board1 or missed push).
+/// Fallback settle time before confirming a USB switch with a query if an active push is missed.
 const USB_SWITCH_SETTLE: Duration = Duration::from_millis(300);
-/// Fallback poll delay while Board2 reports an in-progress cold switch.
+/// Fallback poll delay while the firmware reports an in-progress cold switch.
 const USB_SWITCH_BUSY_POLL: Duration = Duration::from_millis(200);
 
 pub(crate) enum HidCommand {
@@ -429,7 +429,7 @@ fn run_periodic(
         fail_all_queries(queries, bus, "the control interface is not open");
     }
 
-    // Continuously drain incoming reports so firmware active pushes (e.g. Board2 SLV_VBUS
+    // Continuously drain incoming reports so firmware active pushes (e.g. SLV_VBUS
     // changes or switch transitions) arrive immediately even when no query is outstanding.
     if let Some(open) = device.as_ref() {
         if let Err(message) = poll_incoming(open, queries, usb_confirm_at, bus) {
@@ -523,12 +523,10 @@ fn update_usb_confirm_on_reply(
     now: Instant,
 ) {
     if let protocol::Reply::UsbSwitch(status) = reply {
-        if status.is_board2() {
-            if status.is_busy() {
-                *usb_confirm_at = Some(now + USB_SWITCH_BUSY_POLL);
-            } else {
-                *usb_confirm_at = None;
-            }
+        if status.busy {
+            *usb_confirm_at = Some(now + USB_SWITCH_BUSY_POLL);
+        } else {
+            *usb_confirm_at = None;
         }
     }
 }
@@ -806,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn board2_active_push_updates_usb_confirm_deadline() {
+    fn active_push_updates_usb_confirm_deadline() {
         let now = Instant::now();
         let mut confirm = Some(now + USB_SWITCH_SETTLE);
 
@@ -814,19 +812,15 @@ mod tests {
             power: false,
             select: true,
             enable: true,
-            supported: true,
-            hw_rev: 2,
-            board2: Some(protocol::UsbSwitchBoard2Status {
-                master_power: false,
-                slave_power: false,
-                slave_vbus_present: true,
-                busy: true,
-                cooldown: false,
-                target_mode: UsbSwitchMode::Controlled,
-                phase: protocol::UsbSwitchPhase::PowerOffDischarge,
-                last_error: protocol::UsbSwitchError::None,
-                event_seq: 1,
-            }),
+            master_power: false,
+            slave_power: false,
+            slave_vbus_present: true,
+            busy: true,
+            cooldown: false,
+            target_mode: UsbSwitchMode::Controlled,
+            phase: protocol::UsbSwitchPhase::PowerOffDischarge,
+            last_error: protocol::UsbSwitchError::None,
+            event_seq: 1,
         });
         update_usb_confirm_on_reply(&busy_reply, &mut confirm, now);
         assert_eq!(confirm, Some(now + USB_SWITCH_BUSY_POLL));
@@ -835,19 +829,15 @@ mod tests {
             power: true,
             select: true,
             enable: false,
-            supported: true,
-            hw_rev: 2,
-            board2: Some(protocol::UsbSwitchBoard2Status {
-                master_power: false,
-                slave_power: true,
-                slave_vbus_present: true,
-                busy: false,
-                cooldown: true,
-                target_mode: UsbSwitchMode::Controlled,
-                phase: protocol::UsbSwitchPhase::Cooldown,
-                last_error: protocol::UsbSwitchError::None,
-                event_seq: 2,
-            }),
+            master_power: false,
+            slave_power: true,
+            slave_vbus_present: true,
+            busy: false,
+            cooldown: true,
+            target_mode: UsbSwitchMode::Controlled,
+            phase: protocol::UsbSwitchPhase::Cooldown,
+            last_error: protocol::UsbSwitchError::None,
+            event_seq: 2,
         });
         update_usb_confirm_on_reply(&done_reply, &mut confirm, now);
         assert_eq!(confirm, None);
@@ -990,12 +980,10 @@ mod tests {
         // The USB switch query must still answer after a real switch attempt.
         match query_usb_status(&service, &bus, Duration::from_secs(2)) {
             Ok(status) => println!(
-                "usb switch supported={} hw_rev={} mode={:?} slv_vbus={:?} last_error={:?}",
-                status.supported,
-                status.hw_rev,
+                "usb switch mode={:?} slv_vbus={} last_error={:?}",
                 status.mode(),
-                status.slave_vbus_present(),
-                status.last_error()
+                status.slave_vbus_present,
+                status.last_error
             ),
             Err(message) => println!("usb switch query did not answer: {message}"),
         }
@@ -1054,19 +1042,17 @@ mod tests {
         let initial = query_usb_status(&service, &bus, Duration::from_secs(2))
             .expect("initial usb switch query");
         println!("initial: {initial:?}");
-        assert!(initial.is_board2(), "expected Board2 (hw_rev=2)");
-        let initial_b2 = initial.board2.expect("board2 telemetry");
         println!(
             "initial summary: mode={:?} mst_pwr={} slv_pwr={} slv_vbus={} busy={} cooldown={} phase={:?} err={:?} seq={}",
             initial.mode(),
-            initial_b2.master_power,
-            initial_b2.slave_power,
-            initial_b2.slave_vbus_present,
-            initial_b2.busy,
-            initial_b2.cooldown,
-            initial_b2.phase,
-            initial_b2.last_error,
-            initial_b2.event_seq
+            initial.master_power,
+            initial.slave_power,
+            initial.slave_vbus_present,
+            initial.busy,
+            initial.cooldown,
+            initial.phase,
+            initial.last_error,
+            initial.event_seq
         );
 
         let collect_usb_pushes =
@@ -1094,25 +1080,24 @@ mod tests {
             .expect("switch off");
         let off_pushes = collect_usb_pushes(&bus, Duration::from_millis(120));
         for (dt, st) in &off_pushes {
-            let b2 = st.board2.unwrap();
             println!(
                 "  +{:>4}ms: mode={:?} mst={} slv={} vbus={} busy={} cd={} phase={:?} err={:?} seq={}",
                 dt.as_millis(),
                 st.mode(),
-                b2.master_power,
-                b2.slave_power,
-                b2.slave_vbus_present,
-                b2.busy,
-                b2.cooldown,
-                b2.phase,
-                b2.last_error,
-                b2.event_seq
+                st.master_power,
+                st.slave_power,
+                st.slave_vbus_present,
+                st.busy,
+                st.cooldown,
+                st.phase,
+                st.last_error,
+                st.event_seq
             );
         }
         let last_off = off_pushes.last().expect("received Disconnected push").1;
-        assert_eq!(last_off.mode(), Some(UsbSwitchMode::Disconnected));
-        assert!(!last_off.board2.unwrap().master_power);
-        assert!(!last_off.board2.unwrap().slave_power);
+        assert_eq!(last_off.mode(), UsbSwitchMode::Disconnected);
+        assert!(!last_off.master_power);
+        assert!(!last_off.slave_power);
 
         // 4. Quick Disconnected -> Controller after ~120ms (must finish remaining T2 + T3 -> Cooldown -> Idle).
         println!("--- Step 4: Quick Switch Disconnected -> Controller ---");
@@ -1121,59 +1106,57 @@ mod tests {
             .expect("switch controller");
         let on_pushes = collect_usb_pushes(&bus, Duration::from_millis(600));
         for (dt, st) in &on_pushes {
-            let b2 = st.board2.unwrap();
             println!(
                 "  +{:>4}ms: mode={:?} mst={} slv={} vbus={} busy={} cd={} phase={:?} err={:?} seq={}",
                 dt.as_millis(),
                 st.mode(),
-                b2.master_power,
-                b2.slave_power,
-                b2.slave_vbus_present,
-                b2.busy,
-                b2.cooldown,
-                b2.phase,
-                b2.last_error,
-                b2.event_seq
+                st.master_power,
+                st.slave_power,
+                st.slave_vbus_present,
+                st.busy,
+                st.cooldown,
+                st.phase,
+                st.last_error,
+                st.event_seq
             );
         }
         let last_on = on_pushes.last().expect("received Controller push").1;
-        assert_eq!(last_on.mode(), Some(UsbSwitchMode::Controller));
-        assert!(last_on.board2.unwrap().master_power);
-        assert!(!last_on.board2.unwrap().slave_power);
-        assert!(!last_on.board2.unwrap().cooldown);
-        assert_eq!(last_on.board2.unwrap().phase, UsbSwitchPhase::Idle);
+        assert_eq!(last_on.mode(), UsbSwitchMode::Controller);
+        assert!(last_on.master_power);
+        assert!(!last_on.slave_power);
+        assert!(!last_on.cooldown);
+        assert_eq!(last_on.phase, UsbSwitchPhase::Idle);
 
         // 5. Test Controller -> Controlled (depends on live SLV_VBUS!).
         println!(
             "--- Step 5: Switch Controller -> Controlled (slv_vbus={}) ---",
-            last_on.board2.unwrap().slave_vbus_present
+            last_on.slave_vbus_present
         );
         service
             .try_send(HidCommand::UsbSwitch(UsbSwitchMode::Controlled))
             .expect("switch controlled");
         let slv_pushes = collect_usb_pushes(&bus, Duration::from_millis(750));
         for (dt, st) in &slv_pushes {
-            let b2 = st.board2.unwrap();
             println!(
                 "  +{:>4}ms: mode={:?} mst={} slv={} vbus={} busy={} cd={} phase={:?} err={:?} seq={}",
                 dt.as_millis(),
                 st.mode(),
-                b2.master_power,
-                b2.slave_power,
-                b2.slave_vbus_present,
-                b2.busy,
-                b2.cooldown,
-                b2.phase,
-                b2.last_error,
-                b2.event_seq
+                st.master_power,
+                st.slave_power,
+                st.slave_vbus_present,
+                st.busy,
+                st.cooldown,
+                st.phase,
+                st.last_error,
+                st.event_seq
             );
         }
         let last_slv = slv_pushes.last().expect("received Controlled response").1;
-        if last_on.board2.unwrap().slave_vbus_present {
-            assert_eq!(last_slv.mode(), Some(UsbSwitchMode::Controlled));
-            assert!(!last_slv.board2.unwrap().master_power);
-            assert!(last_slv.board2.unwrap().slave_power);
-            assert!(!last_slv.board2.unwrap().cooldown);
+        if last_on.slave_vbus_present {
+            assert_eq!(last_slv.mode(), UsbSwitchMode::Controlled);
+            assert!(!last_slv.master_power);
+            assert!(last_slv.slave_power);
+            assert!(!last_slv.cooldown);
 
             // 6. Switch back Controlled -> Controller and test cooldown rejection immediately after T1+T2+T3.
             println!("--- Step 6: Switch Controlled -> Controller + Cooldown Reject ---");
@@ -1182,19 +1165,18 @@ mod tests {
                 .expect("switch back controller");
             let back_pushes = collect_usb_pushes(&bus, Duration::from_millis(320));
             for (dt, st) in &back_pushes {
-                let b2 = st.board2.unwrap();
                 println!(
                     "  +{:>4}ms: mode={:?} mst={} slv={} vbus={} busy={} cd={} phase={:?} err={:?} seq={}",
                     dt.as_millis(),
                     st.mode(),
-                    b2.master_power,
-                    b2.slave_power,
-                    b2.slave_vbus_present,
-                    b2.busy,
-                    b2.cooldown,
-                    b2.phase,
-                    b2.last_error,
-                    b2.event_seq
+                    st.master_power,
+                    st.slave_power,
+                    st.slave_vbus_present,
+                    st.busy,
+                    st.cooldown,
+                    st.phase,
+                    st.last_error,
+                    st.event_seq
                 );
             }
             // Should currently be in Cooldown; send a rapid switch to verify ERR_BUSY rejection.
@@ -1203,33 +1185,32 @@ mod tests {
                 .expect("send cooldown spam");
             let cd_pushes = collect_usb_pushes(&bus, Duration::from_millis(500));
             for (dt, st) in &cd_pushes {
-                let b2 = st.board2.unwrap();
                 println!(
                     "  cd+{:>4}ms: mode={:?} mst={} slv={} vbus={} busy={} cd={} phase={:?} err={:?} seq={}",
                     dt.as_millis(),
                     st.mode(),
-                    b2.master_power,
-                    b2.slave_power,
-                    b2.slave_vbus_present,
-                    b2.busy,
-                    b2.cooldown,
-                    b2.phase,
-                    b2.last_error,
-                    b2.event_seq
+                    st.master_power,
+                    st.slave_power,
+                    st.slave_vbus_present,
+                    st.busy,
+                    st.cooldown,
+                    st.phase,
+                    st.last_error,
+                    st.event_seq
                 );
             }
             assert!(
                 cd_pushes
                     .iter()
-                    .any(|(_, st)| st.last_error() == UsbSwitchError::Busy),
+                    .any(|(_, st)| st.last_error == UsbSwitchError::Busy),
                 "expected ERR_BUSY rejection during cooldown"
             );
             let final_st = cd_pushes.last().expect("final idle push").1;
-            assert_eq!(final_st.mode(), Some(UsbSwitchMode::Controller));
-            assert!(!final_st.is_cooldown());
+            assert_eq!(final_st.mode(), UsbSwitchMode::Controller);
+            assert!(!final_st.cooldown);
         } else {
-            assert_eq!(last_slv.mode(), Some(UsbSwitchMode::Controller));
-            assert_eq!(last_slv.last_error(), UsbSwitchError::NoSlaveVbus);
+            assert_eq!(last_slv.mode(), UsbSwitchMode::Controller);
+            assert_eq!(last_slv.last_error, UsbSwitchError::NoSlaveVbus);
         }
 
         assert_no_failure(&bus);

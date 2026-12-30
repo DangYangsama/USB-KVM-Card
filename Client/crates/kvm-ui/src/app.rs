@@ -37,7 +37,7 @@ const LED_LOCK_KEY_DELAY: f64 = 0.25;
 const TASK_PROGRESS_MIN_DURATION: Duration = Duration::from_millis(150);
 /// The worker confirms a USB switch via active push or fallback query; this is the give-up point.
 const USB_CONFIRM_TIMEOUT: f64 = 2.5;
-/// Low-frequency fallback poll for Board2 while the USB controls are visible.
+/// Low-frequency fallback poll while the USB controls are visible.
 const USB_POLL_INTERVAL: f64 = 2.0;
 /// Fallback refresh to clear cooldown if the firmware push is missed.
 const USB_COOLDOWN_REFRESH: f64 = 0.4;
@@ -548,112 +548,79 @@ impl KvmApp {
                     }
                     Reply::UsbSwitch(status) => {
                         self.usb_query_pending = false;
-                        self.usb.supported = Some(status.supported);
-                        self.usb.hw_rev = Some(status.hw_rev);
-                        self.usb.board2 = status.board2;
-                        self.usb.mode = status.mode();
+                        self.usb.status = Some(status);
+                        let mode = status.mode();
                         if let Dialog::UsbSwitch { selected } = &mut self.dialog {
                             if selected.is_none() {
-                                *selected = self.usb.mode;
+                                *selected = Some(mode);
                             }
                         }
-                        if !status.supported {
-                            if self.usb_requested.take().is_some() || self.usb.busy {
-                                self.usb.busy = false;
-                                self.usb_request_deadline = None;
-                                self.toast(
-                                    Tone::Warning,
-                                    self.t("This board has no USB data switch (command 6 is not \
-                                         wired)"),
-                                );
-                            }
-                            self.usb.error = None;
-                            self.usb_retry_attempt = 0;
-                        } else if let Some(b2) = status.board2 {
-                            let is_new_event = self.usb_last_event_seq != Some(b2.event_seq);
-                            if self.usb_poll_active() {
-                                self.usb_poll_next = Some(self.now + USB_POLL_INTERVAL);
-                            }
-                            if b2.busy {
-                                self.usb.busy = true;
-                            } else if b2.last_error == UsbSwitchError::SlaveVbusLost && is_new_event
-                            {
-                                self.usb_last_event_seq = Some(b2.event_seq);
-                                self.usb_requested = None;
-                                self.usb_request_deadline = None;
-                                self.usb.busy = false;
-                                self.usb_refresh_at = None;
-                                self.usb_retry_attempt = 0;
-                                let message = self
-                                    .t("Target USB power lost: shared USB port safely disconnected")
-                                    .to_string();
-                                self.usb.error = Some(message.clone());
-                                self.toast(Tone::Warning, message);
-                            } else if matches!(
-                                b2.last_error,
-                                UsbSwitchError::NoSlaveVbus | UsbSwitchError::Busy
-                            ) && is_new_event
-                            {
-                                self.usb_last_event_seq = Some(b2.event_seq);
-                                self.usb_requested = None;
-                                self.usb_request_deadline = None;
-                                self.usb.busy = false;
-                                self.usb_refresh_at = None;
-                                self.usb_retry_attempt = 0;
-                                let message = match b2.last_error {
-                                    UsbSwitchError::NoSlaveVbus => self
-                                        .t("Target has no 5V power (Slave VBUS absent); cannot \
-                                         switch to Target"),
-                                    _ => self.t(
-                                        "USB switch is busy or cooling down; please retry shortly",
-                                    ),
-                                }
-                                .to_string();
-                                self.usb.error = Some(message.clone());
-                                self.toast(Tone::Warning, message);
-                            } else {
-                                self.usb_last_event_seq = Some(b2.event_seq);
-                                if let Some(requested) = self.usb_requested {
-                                    if status.mode() == Some(requested) {
-                                        self.usb_requested = None;
-                                        self.usb_request_deadline = None;
-                                        self.usb.busy = false;
-                                        self.usb.error = None;
-                                        self.usb_retry_attempt = 0;
-                                        self.toast(
-                                            Tone::Success,
-                                            self.lang().usb_path(self.t(requested.label())),
-                                        );
-                                    }
-                                } else {
-                                    self.usb.busy = false;
-                                    if b2.last_error == UsbSwitchError::None {
-                                        self.usb.error = None;
-                                    }
-                                    self.usb_retry_attempt = 0;
-                                }
-                                if b2.cooldown {
-                                    self.schedule_usb_refresh(USB_COOLDOWN_REFRESH);
-                                } else {
-                                    self.usb_refresh_at = None;
-                                }
-                            }
-                        } else if let Some(requested) = self.usb_requested {
-                            if status.mode() == Some(requested) {
-                                self.usb_requested = None;
-                                self.usb_request_deadline = None;
-                                self.usb.busy = false;
-                                self.usb.error = None;
-                                self.usb_retry_attempt = 0;
-                                self.toast(
-                                    Tone::Success,
-                                    self.lang().usb_path(self.t(requested.label())),
-                                );
-                            }
-                        } else {
+                        let is_new_event = self.usb_last_event_seq != Some(status.event_seq);
+                        if self.usb_poll_active() {
+                            self.usb_poll_next = Some(self.now + USB_POLL_INTERVAL);
+                        }
+                        if status.busy {
+                            self.usb.busy = true;
+                        } else if status.last_error == UsbSwitchError::SlaveVbusLost && is_new_event
+                        {
+                            self.usb_last_event_seq = Some(status.event_seq);
+                            self.usb_requested = None;
+                            self.usb_request_deadline = None;
                             self.usb.busy = false;
-                            self.usb.error = None;
+                            self.usb_refresh_at = None;
                             self.usb_retry_attempt = 0;
+                            let message = self
+                                .t("Target USB power lost: shared USB port safely disconnected")
+                                .to_string();
+                            self.usb.error = Some(message.clone());
+                            self.toast(Tone::Warning, message);
+                        } else if matches!(
+                            status.last_error,
+                            UsbSwitchError::NoSlaveVbus | UsbSwitchError::Busy
+                        ) && is_new_event
+                        {
+                            self.usb_last_event_seq = Some(status.event_seq);
+                            self.usb_requested = None;
+                            self.usb_request_deadline = None;
+                            self.usb.busy = false;
+                            self.usb_refresh_at = None;
+                            self.usb_retry_attempt = 0;
+                            let message = match status.last_error {
+                                UsbSwitchError::NoSlaveVbus => self
+                                    .t("Target has no 5V power (Slave VBUS absent); cannot \
+                                     switch to Target"),
+                                _ => self
+                                    .t("USB switch is busy or cooling down; please retry shortly"),
+                            }
+                            .to_string();
+                            self.usb.error = Some(message.clone());
+                            self.toast(Tone::Warning, message);
+                        } else {
+                            self.usb_last_event_seq = Some(status.event_seq);
+                            if let Some(requested) = self.usb_requested {
+                                if mode == requested {
+                                    self.usb_requested = None;
+                                    self.usb_request_deadline = None;
+                                    self.usb.busy = false;
+                                    self.usb.error = None;
+                                    self.usb_retry_attempt = 0;
+                                    self.toast(
+                                        Tone::Success,
+                                        self.lang().usb_path(self.t(requested.label())),
+                                    );
+                                }
+                            } else {
+                                self.usb.busy = false;
+                                if status.last_error == UsbSwitchError::None {
+                                    self.usb.error = None;
+                                }
+                                self.usb_retry_attempt = 0;
+                            }
+                            if status.cooldown {
+                                self.schedule_usb_refresh(USB_COOLDOWN_REFRESH);
+                            } else {
+                                self.usb_refresh_at = None;
+                            }
                         }
                     }
                     Reply::MouseConfig(status) => {
@@ -1533,8 +1500,7 @@ impl KvmApp {
     }
 
     fn usb_poll_active(&self) -> bool {
-        self.usb.is_board2()
-            && (self.config.interface.show_panel || matches!(self.dialog, Dialog::UsbSwitch { .. }))
+        self.config.interface.show_panel || matches!(self.dialog, Dialog::UsbSwitch { .. })
     }
 
     fn schedule_usb_refresh(&mut self, delay: f64) {
@@ -1780,15 +1746,8 @@ impl KvmApp {
             );
             return;
         }
-        if self.usb.supported == Some(false) {
-            self.toast(
-                Tone::Warning,
-                self.t("This board has no USB data switch (command 6 is not wired)"),
-            );
-            return;
-        }
         self.dialog = Dialog::UsbSwitch {
-            selected: self.usb.mode,
+            selected: self.usb.mode(),
         };
         self.usb_retry_attempt = 0;
         self.usb_refresh_at = None;
@@ -1804,10 +1763,7 @@ impl KvmApp {
         if self.usb.busy || self.usb.in_cooldown() {
             return;
         }
-        if self.usb.is_board2()
-            && mode == UsbSwitchMode::Controlled
-            && !self.usb.can_select_target()
-        {
+        if mode == UsbSwitchMode::Controlled && !self.usb.can_select_target() {
             let message = self
                 .t("Target has no 5V power (Slave VBUS absent); cannot switch to Target")
                 .to_string();
@@ -2137,9 +2093,15 @@ mod interaction_tests {
                     power: true,
                     select: false,
                     enable: false,
-                    supported: true,
-                    hw_rev: 1,
-                    board2: None,
+                    master_power: true,
+                    slave_power: false,
+                    slave_vbus_present: true,
+                    busy: false,
+                    cooldown: false,
+                    target_mode: UsbSwitchMode::Controller,
+                    phase: kvm_core::UsbSwitchPhase::Idle,
+                    last_error: UsbSwitchError::None,
+                    event_seq: 1,
                 },
             )));
             self.frame(Vec::new());
@@ -3632,9 +3594,15 @@ mod interaction_tests {
                 power: true,
                 select: false,
                 enable: false,
-                supported: true,
-                hw_rev: 1,
-                board2: None,
+                master_power: true,
+                slave_power: false,
+                slave_vbus_present: true,
+                busy: false,
+                cooldown: false,
+                target_mode: UsbSwitchMode::Controller,
+                phase: kvm_core::UsbSwitchPhase::Idle,
+                last_error: UsbSwitchError::None,
+                event_seq: 1,
             },
         )));
         harness.frame(Vec::new());
@@ -3652,9 +3620,15 @@ mod interaction_tests {
                 power: true,
                 select: true,
                 enable: false,
-                supported: true,
-                hw_rev: 1,
-                board2: None,
+                master_power: false,
+                slave_power: true,
+                slave_vbus_present: true,
+                busy: false,
+                cooldown: false,
+                target_mode: UsbSwitchMode::Controlled,
+                phase: kvm_core::UsbSwitchPhase::Idle,
+                last_error: UsbSwitchError::None,
+                event_seq: 2,
             },
         )));
         harness.frame(Vec::new());
@@ -3713,16 +3687,16 @@ mod interaction_tests {
     }
 
     #[test]
-    fn board2_cold_switch_rejection_power_loss_and_cooldown_behave_cleanly() {
-        use kvm_core::{UsbSwitchBoard2Status, UsbSwitchPhase, UsbSwitchStatus};
+    fn usb_cold_switch_rejection_power_loss_and_cooldown_behave_cleanly() {
+        use kvm_core::{UsbSwitchPhase, UsbSwitchStatus};
 
-        let make_b2 = |mode: UsbSwitchMode,
-                       slv_vbus: bool,
-                       busy: bool,
-                       cooldown: bool,
-                       phase: UsbSwitchPhase,
-                       last_error: UsbSwitchError,
-                       event_seq: u8| {
+        let make_status = |mode: UsbSwitchMode,
+                           slv_vbus: bool,
+                           busy: bool,
+                           cooldown: bool,
+                           phase: UsbSwitchPhase,
+                           last_error: UsbSwitchError,
+                           event_seq: u8| {
             let (power, select, enable, master_power, slave_power) = match mode {
                 UsbSwitchMode::Disconnected => (false, false, true, false, false),
                 UsbSwitchMode::Controller => (true, false, false, true, false),
@@ -3732,19 +3706,15 @@ mod interaction_tests {
                 power,
                 select,
                 enable,
-                supported: true,
-                hw_rev: 2,
-                board2: Some(UsbSwitchBoard2Status {
-                    master_power,
-                    slave_power,
-                    slave_vbus_present: slv_vbus,
-                    busy,
-                    cooldown,
-                    target_mode: mode,
-                    phase,
-                    last_error,
-                    event_seq,
-                }),
+                master_power,
+                slave_power,
+                slave_vbus_present: slv_vbus,
+                busy,
+                cooldown,
+                target_mode: mode,
+                phase,
+                last_error,
+                event_seq,
             }
         };
 
@@ -3752,8 +3722,8 @@ mod interaction_tests {
         harness.make_ready();
         harness.app.toasts.clear();
 
-        // Initial Board2 Master state with Target 5V present.
-        harness.push(PlatformEvent::Reply(Reply::UsbSwitch(make_b2(
+        // Initial Master state with Target 5V present.
+        harness.push(PlatformEvent::Reply(Reply::UsbSwitch(make_status(
             UsbSwitchMode::Controller,
             true,
             false,
@@ -3763,13 +3733,12 @@ mod interaction_tests {
             1,
         ))));
         harness.frame(Vec::new());
-        assert!(harness.app.usb.is_board2());
         assert_eq!(harness.app.usb.slave_vbus_present(), Some(true));
 
         // Request switch to Controlled: intermediate busy=true must NOT clear usb.busy or fail.
         harness.app.apply_usb_mode(UsbSwitchMode::Controlled);
         harness.frame(Vec::new());
-        harness.push(PlatformEvent::Reply(Reply::UsbSwitch(make_b2(
+        harness.push(PlatformEvent::Reply(Reply::UsbSwitch(make_status(
             UsbSwitchMode::Disconnected,
             true,
             true,
@@ -3783,7 +3752,7 @@ mod interaction_tests {
         assert_eq!(harness.app.usb_requested, Some(UsbSwitchMode::Controlled));
 
         // Arrival of final Controlled state with cooldown=true confirms and schedules cooldown unlock.
-        harness.push(PlatformEvent::Reply(Reply::UsbSwitch(make_b2(
+        harness.push(PlatformEvent::Reply(Reply::UsbSwitch(make_status(
             UsbSwitchMode::Controlled,
             true,
             false,
@@ -3798,7 +3767,7 @@ mod interaction_tests {
         assert!(harness.app.usb_refresh_at.is_some());
 
         // Cooldown ends -> unlocked.
-        harness.push(PlatformEvent::Reply(Reply::UsbSwitch(make_b2(
+        harness.push(PlatformEvent::Reply(Reply::UsbSwitch(make_status(
             UsbSwitchMode::Controlled,
             true,
             false,
@@ -3812,7 +3781,7 @@ mod interaction_tests {
 
         // Runtime SLV_VBUS loss triggers exactly ONE warning toast, deduplicated by event_seq.
         harness.app.toasts.clear();
-        let loss_status = make_b2(
+        let loss_status = make_status(
             UsbSwitchMode::Disconnected,
             false,
             false,

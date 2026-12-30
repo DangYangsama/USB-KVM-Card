@@ -6,18 +6,12 @@
 #include "led_fx.h"
 #include "usb_switch.h"
 
-#if KVM_BOARD_REV == 2 && defined(KVM_USB_CONTROLLER_PORT) && KVM_USB_CONTROLLER_PORT != 2
-#error "Board2 requires KVM_USB_CONTROLLER_PORT=2 (USB2=controller, USB1=controlled)"
-#endif
-
 #define CMD_USB_SWITCH_CODE 6U
 
 /* Staged by USB ISR, consumed in main loop. */
 static volatile bool pending_req_valid;
 static volatile uint8_t pending_req_mode;
 static volatile bool reply_pending;
-
-#if KVM_BOARD_REV == 2
 
 #define BOOT_STABILIZE_MS 20U
 #define T1_DATA_OFF_MS 10U
@@ -438,61 +432,3 @@ bool usb_switch_take_reply(uint8_t out_report[KVM_COMMAND_REPORT_SIZE])
                               ((event_seq & 0x0FU) << 4));
     return true;
 }
-
-#else /* KVM_BOARD_REV == 1 */
-
-void usb_switch_init(void)
-{
-    pending_req_valid = false;
-    pending_req_mode = 0;
-    reply_pending = false;
-}
-
-void usb_switch_request(uint8_t mode)
-{
-    pending_req_mode = mode;
-    pending_req_valid = true;
-}
-
-void usb_switch_request_query(void)
-{
-    reply_pending = true;
-}
-
-void usb_switch_poll(void)
-{
-    uint32_t irq_state;
-    SYS_DisableAllIrq(&irq_state);
-    const bool has_req = pending_req_valid;
-    const uint8_t req_mode = pending_req_mode;
-    pending_req_valid = false;
-    SYS_RecoverIrq(irq_state);
-
-    if (has_req && req_mode <= USB_SWITCH_CONTROLLED) {
-        board_set_usb_switch(req_mode);
-        led_fx_on_usb_switch(req_mode);
-        printf("USB SWITCH: %u\r\n", (unsigned)req_mode);
-    }
-}
-
-bool usb_switch_take_reply(uint8_t out_report[KVM_COMMAND_REPORT_SIZE])
-{
-    uint32_t irq_state;
-    SYS_DisableAllIrq(&irq_state);
-    const bool pending = reply_pending;
-    reply_pending = false;
-    SYS_RecoverIrq(irq_state);
-
-    if (!pending) {
-        return false;
-    }
-
-    memset(out_report, 0, KVM_COMMAND_REPORT_SIZE);
-    out_report[0] = CMD_USB_SWITCH_CODE;
-    out_report[1] = 0;
-    out_report[2] = USB_SWITCH_QUERY;
-    board_read_usb_switch(&out_report[3]);
-    return true;
-}
-
-#endif

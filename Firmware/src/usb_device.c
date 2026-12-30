@@ -53,11 +53,7 @@ typedef struct {
 } UsbEndpoint;
 
 #ifndef KVM_USB_CONTROLLER_PORT
-#if KVM_BOARD_REV == 2
 #define KVM_USB_CONTROLLER_PORT 2
-#else
-#define KVM_USB_CONTROLLER_PORT 1
-#endif
 #endif
 
 #if KVM_USB_CONTROLLER_PORT != 1 && KVM_USB_CONTROLLER_PORT != 2

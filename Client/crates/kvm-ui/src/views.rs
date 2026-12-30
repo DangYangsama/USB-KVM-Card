@@ -11,7 +11,7 @@ use kvm_core::UsbSwitchMode;
 use crate::app::KvmApp;
 use crate::commands::{PlatformCommand, SystemTool};
 use crate::dialogs::{ChordState, Dialog};
-use crate::state::{ControlPhase, PauseReason, Tone, UsbState};
+use crate::state::{ControlPhase, PauseReason, Tone};
 use crate::theme::Theme;
 use crate::widgets::{self, Icon};
 
@@ -652,20 +652,14 @@ impl KvmApp {
             ui.set_width(ui.available_width());
             widgets::section_heading(ui, &theme, self.t("USB data switch"), None);
             ui.add_space(6.0);
-            let is_board2 = self.usb.is_board2();
+            let mode = self.usb.mode();
             let slave_vbus = self.usb.slave_vbus_present();
             let can_select_target = self.usb.can_select_target();
             let cooldown = self.usb.in_cooldown();
-            let UsbState {
-                mode,
-                supported,
-                busy,
-                error,
-                ..
-            } = self.usb.clone();
+            let busy = self.usb.busy;
+            let error = self.usb.error.clone();
             let current = mode.unwrap_or(UsbSwitchMode::Controller);
-            let base_enabled =
-                self.hid_state.is_ready() && !busy && !cooldown && supported != Some(false);
+            let base_enabled = self.hid_state.is_ready() && !busy && !cooldown;
             ui.horizontal(|ui| {
                 for candidate in [
                     UsbSwitchMode::Controller,
@@ -679,7 +673,7 @@ impl KvmApp {
                     };
                     let selected = mode == Some(candidate);
                     let target_blocked =
-                        is_board2 && candidate == UsbSwitchMode::Controlled && !can_select_target;
+                        candidate == UsbSwitchMode::Controlled && !can_select_target;
                     let enabled = base_enabled && !target_blocked;
                     let button = egui::Button::new(RichText::new(label).size(11.5))
                         .fill(if selected {
@@ -710,8 +704,18 @@ impl KvmApp {
                 }
             });
             ui.add_space(4.0);
-            if is_board2 {
-                let vbus_on = slave_vbus == Some(true);
+            let status_text = if busy {
+                self.t("Switching (power reset)…").to_string()
+            } else if cooldown {
+                self.t("Cooling down…").to_string()
+            } else if mode.is_some() {
+                self.lang().current(self.t(current.label()))
+            } else if self.usb_query_pending {
+                self.t("Reading the current state…").to_string()
+            } else {
+                self.t("Not queried yet").to_string()
+            };
+            if let Some(vbus_on) = slave_vbus {
                 let dot_color = if vbus_on {
                     palette.success
                 } else {
@@ -721,17 +725,6 @@ impl KvmApp {
                     self.t("Target 5V")
                 } else {
                     self.t("No target 5V")
-                };
-                let status_text = if busy {
-                    self.t("Switching (power reset)…").to_string()
-                } else if cooldown {
-                    self.t("Cooling down…").to_string()
-                } else if mode.is_some() {
-                    self.lang().current(self.t(current.label()))
-                } else if self.usb_query_pending {
-                    self.t("Reading the current state…").to_string()
-                } else {
-                    self.t("Not queried yet").to_string()
                 };
                 ui.horizontal_wrapped(|ui| {
                     let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
@@ -747,34 +740,19 @@ impl KvmApp {
                             .color(palette.text_dim),
                     );
                 });
-                if let Some(error) = &error {
-                    ui.label(
-                        RichText::new(error)
-                            .font(FontId::proportional(10.5))
-                            .color(palette.warning),
-                    );
-                }
             } else {
-                let note = if supported == Some(false) {
-                    self.t("This board has no USB switch").to_string()
-                } else if let Some(error) = &error {
-                    error.clone()
-                } else if busy {
-                    self.t("Switching…").to_string()
-                } else if mode.is_some() {
-                    self.lang().current(self.t(current.label()))
-                } else if self.usb_query_pending {
-                    self.t("Reading the current state…").to_string()
-                } else {
-                    self.t("Not queried yet").to_string()
-                };
-                ui.label(RichText::new(note).font(FontId::proportional(10.5)).color(
-                    if supported == Some(false) || error.is_some() {
-                        palette.warning
-                    } else {
-                        palette.text_dim
-                    },
-                ));
+                ui.label(
+                    RichText::new(status_text)
+                        .font(FontId::proportional(10.5))
+                        .color(palette.text_dim),
+                );
+            }
+            if let Some(error) = &error {
+                ui.label(
+                    RichText::new(error)
+                        .font(FontId::proportional(10.5))
+                        .color(palette.warning),
+                );
             }
         });
     }

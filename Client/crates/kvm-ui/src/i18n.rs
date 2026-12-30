@@ -145,8 +145,6 @@ static ZH_TABLE: &[(&str, &str)] = &[
     ("Host", "本机"),
     ("Target", "目标机"),
     ("Off", "断开"),
-    ("This board has no USB switch", "此板卡没有 USB 切换功能"),
-    ("Switching…", "切换中…"),
     ("Reading the current state…", "正在读取当前状态…"),
     ("Target 5V", "目标机 5V"),
     ("No target 5V", "目标机无 5V"),
@@ -172,14 +170,6 @@ static ZH_TABLE: &[(&str, &str)] = &[
     (
         "Target 5V absent (USB2 unplugged or powered off)",
         "目标机无 5V 供电（USB2 未连接或已关机）",
-    ),
-    (
-        "This board has no USB data switch.",
-        "此板卡没有 USB 数据切换。",
-    ),
-    (
-        "This board has no USB data switch (command 6 is not wired)",
-        "此板卡没有 USB 数据切换（命令 6 未接线）",
     ),
     (
         "Switches the board's shared USB data port (for example a flash drive) between this \
