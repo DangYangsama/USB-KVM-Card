@@ -8,6 +8,6 @@ watch = ["src", "index.html", "manifest.json", "sw.js", "assets"]
 ignore = ["dist", "scripts"]
 
 [serve]
-address = "127.0.0.1"
+addresses = ["127.0.0.1"]
 port = 8080
 open = false
