@@ -13,6 +13,7 @@ typedef enum {
 } KvmUsbState;
 
 void kvm_usb_init(void);
+bool kvm_usb_reply_ready(void);
 void kvm_usb_send_reply(const uint8_t report[KVM_COMMAND_REPORT_SIZE]);
 void kvm_usb_send_keyboard(const uint8_t report[KVM_KEYBOARD_REPORT_SIZE]);
 void kvm_usb_send_mouse(const uint8_t report[KVM_MOUSE_REPORT_SIZE]);

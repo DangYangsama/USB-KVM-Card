@@ -1237,6 +1237,10 @@ impl KvmApp {
             ui.add_space(4.0);
         }
 
+        let is_board2 = self.usb.is_board2();
+        let target_vbus = self.usb.slave_vbus_present();
+        let target_blocked = is_board2 && !self.usb.can_select_target();
+
         for (mode, hint) in [
             (
                 UsbSwitchMode::Controller,
@@ -1251,12 +1255,39 @@ impl KvmApp {
                 "The shared USB port is detached from both sides",
             ),
         ] {
-            if ui
-                .selectable_label(*selected == Some(mode), self.t(mode.label()))
-                .clicked()
-            {
-                *selected = Some(mode);
-            }
+            let option_blocked = mode == UsbSwitchMode::Controlled && target_blocked;
+            ui.horizontal(|ui| {
+                let mut response = ui
+                    .add_enabled_ui(!option_blocked, |ui| {
+                        ui.selectable_label(*selected == Some(mode), self.t(mode.label()))
+                    })
+                    .inner;
+                if option_blocked {
+                    response = response.on_disabled_hover_text(
+                        self.t("Target 5V power not detected (USB2 disconnected or powered off)"),
+                    );
+                }
+                if response.clicked() {
+                    *selected = Some(mode);
+                }
+                if is_board2 && mode == UsbSwitchMode::Controlled {
+                    let vbus_on = target_vbus == Some(true);
+                    let badge = if vbus_on {
+                        self.t("Target 5V present")
+                    } else {
+                        self.t("Target 5V absent (USB2 unplugged or powered off)")
+                    };
+                    ui.label(
+                        RichText::new(badge)
+                            .color(if vbus_on {
+                                palette.success
+                            } else {
+                                palette.warning
+                            })
+                            .size(11.0),
+                    );
+                }
+            });
             ui.label(
                 RichText::new(self.t(hint))
                     .color(palette.text_dim)
@@ -1285,8 +1316,13 @@ impl KvmApp {
                 if self.usb.busy {
                     ui.spinner();
                 }
-                let can_apply =
-                    selected.is_some() && !self.usb.busy && self.usb.supported != Some(false);
+                let blocked_selection =
+                    *selected == Some(UsbSwitchMode::Controlled) && target_blocked;
+                let can_apply = selected.is_some()
+                    && !blocked_selection
+                    && !self.usb.busy
+                    && !self.usb.in_cooldown()
+                    && self.usb.supported != Some(false);
                 ui.add_enabled_ui(can_apply, |ui| {
                     if widgets::primary_button(ui, &self.theme, self.t("Apply")).clicked() {
                         if let Some(mode) = *selected {

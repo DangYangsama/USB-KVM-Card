@@ -200,6 +200,26 @@ static void test_lock_and_switch_alerts(void)
     assert(shown[1] > 0 && shown[1] < 33);
     advance(112);
     assert(shown[1] == 0 && shown[2] > 0);
+
+    led_fx_on_usb_switch_error();
+    advance(16);
+    unsigned error_pulses = 0;
+    bool error_was_lit = false;
+    for (unsigned age = 0; age < 300; age += 16) {
+        const bool lit = age % 120 < 60;
+        if (lit) {
+            assert(shown[1] == 33 && shown[0] == 0 && shown[2] == 0);
+            if (!error_was_lit) {
+                ++error_pulses;
+            }
+        } else {
+            assert(peak() == 0);
+        }
+        error_was_lit = lit;
+        advance(16);
+    }
+    assert(error_pulses == 3);
+    assert(shown[1] == 0 && shown[2] > 0);
 }
 
 static void test_caps_lock_flash_counts(void)

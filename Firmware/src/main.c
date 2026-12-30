@@ -3,6 +3,7 @@
 #include "kvm.h"
 #include "led_fx.h"
 #include "usb_device.h"
+#include "usb_switch.h"
 
 int main(void)
 {
@@ -10,6 +11,7 @@ int main(void)
     board_init();
     mDelaymS(100);
 
+    usb_switch_init();
     led_fx_init();
     kvm_usb_init();
     for (;;) {

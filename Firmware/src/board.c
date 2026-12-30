@@ -1,15 +1,29 @@
 #include "CH58x_common.h"
 #include "board.h"
 
+#if KVM_BOARD_REV == 2
+#if defined(KVM_USB_CONTROLLER_PORT) && KVM_USB_CONTROLLER_PORT != 2
+#error "Board2 requires KVM_USB_CONTROLLER_PORT=2 (USB2=controller, USB1=controlled)"
+#endif
+#define PER_PWR_MST_PIN GPIO_Pin_4   /* PA4 -> U6 EN/UVLO (MST_VBUS, active high) */
+#define PER_PWR_SLV_PIN GPIO_Pin_5   /* PA5 -> U8 EN/UVLO (SLV_VBUS, active high) */
+#define PER_DATA_SEL_PIN GPIO_Pin_14 /* PA14 -> U4 S (0=Master 1D, 1=Slave 2D) */
+#define PER_DATA_OEN_PIN GPIO_Pin_15 /* PA15 -> U4 OE# (0=enabled, 1=Hi-Z) */
+#define SLV_VBUS_DET_PIN GPIO_Pin_4  /* PB4 -> SLV_VBUS 1:1 divider (floating input) */
+#else
 #define USB_SWITCH_POWER_PIN GPIO_Pin_4
 #define USB_SWITCH_SELECT_PIN GPIO_Pin_7
 #define USB_SWITCH_ENABLE_PIN GPIO_Pin_12
+#endif
+
 #define WS2812_PIN GPIO_Pin_13
 #define WS2812_RESET_TICKS (300U * (BOARD_TICKS_PER_MS / 1000U))
 
 _Static_assert(FREQ_SYS == 60000000, "WS2812 timing requires 60 MHz");
 
+#if KVM_BOARD_REV == 1
 static uint8_t usb_switch_supported;
+#endif
 static uint32_t last_pixel_tick;
 static uint8_t last_pixel[3];
 static bool pixel_sent;
@@ -20,14 +34,24 @@ void board_init(void)
     GPIOA_ModeCfg(GPIO_Pin_8, GPIO_ModeIN_PU);
     GPIOA_ModeCfg(GPIO_Pin_9, GPIO_ModeOut_PP_5mA);
     UART1_DefInit();
-    printf("start\n");
+    printf("start (rev=%d)\n", KVM_BOARD_REV);
 
+#if KVM_BOARD_REV == 2
+    /* Pre-latch safe isolated state before configuring output directions (glitch-free). */
+    GPIOA_SetBits(PER_DATA_OEN_PIN);
+    GPIOA_ResetBits(PER_DATA_SEL_PIN | PER_PWR_MST_PIN | PER_PWR_SLV_PIN);
+    GPIOA_ModeCfg(PER_PWR_MST_PIN | PER_PWR_SLV_PIN | PER_DATA_SEL_PIN | PER_DATA_OEN_PIN,
+                  GPIO_ModeOut_PP_5mA);
+    /* PB4 senses SLV_VBUS via 47k/47k divider (~2.5V); MUST remain floating input. */
+    GPIOB_ModeCfg(SLV_VBUS_DET_PIN, GPIO_ModeIN_Floating);
+#else
     /* Sample the hardware strap before turning PB4 into an output. */
     usb_switch_supported = GPIOB_ReadPortPin(USB_SWITCH_POWER_PIN) != 0;
     GPIOB_ModeCfg(USB_SWITCH_POWER_PIN, GPIO_ModeOut_PP_20mA);
     GPIOB_ModeCfg(USB_SWITCH_SELECT_PIN, GPIO_ModeOut_PP_5mA);
     GPIOA_ModeCfg(USB_SWITCH_ENABLE_PIN, GPIO_ModeOut_PP_5mA);
     board_set_usb_switch(USB_SWITCH_CONTROLLER);
+#endif
 
     R32_PA_CLR = WS2812_PIN;
     GPIOA_ModeCfg(WS2812_PIN, GPIO_ModeOut_PP_20mA);
@@ -37,6 +61,62 @@ void board_init(void)
     last_pixel_tick = board_ticks();
 }
 
+#if KVM_BOARD_REV == 2
+void board_per_usb_set_mst_pwr(bool on)
+{
+    if (on) {
+        GPIOA_SetBits(PER_PWR_MST_PIN);
+    } else {
+        GPIOA_ResetBits(PER_PWR_MST_PIN);
+    }
+}
+
+void board_per_usb_set_slv_pwr(bool on)
+{
+    if (on) {
+        GPIOA_SetBits(PER_PWR_SLV_PIN);
+    } else {
+        GPIOA_ResetBits(PER_PWR_SLV_PIN);
+    }
+}
+
+void board_per_usb_set_data_sel(bool slave)
+{
+    if (slave) {
+        GPIOA_SetBits(PER_DATA_SEL_PIN);
+    } else {
+        GPIOA_ResetBits(PER_DATA_SEL_PIN);
+    }
+}
+
+void board_per_usb_set_data_oe(bool enable)
+{
+    if (enable) {
+        GPIOA_ResetBits(PER_DATA_OEN_PIN);
+    } else {
+        GPIOA_SetBits(PER_DATA_OEN_PIN);
+    }
+}
+
+bool board_per_usb_slv_vbus_raw(void)
+{
+    return GPIOB_ReadPortPin(SLV_VBUS_DET_PIN) != 0;
+}
+
+void board_set_usb_switch(uint8_t mode)
+{
+    (void)mode;
+}
+
+void board_read_usb_switch(uint8_t status[USB_SWITCH_STATUS_SIZE])
+{
+    status[0] = (GPIOA_ReadPortPin(PER_PWR_MST_PIN) != 0 ||
+                 GPIOA_ReadPortPin(PER_PWR_SLV_PIN) != 0) ? 1 : 0;
+    status[1] = GPIOA_ReadPortPin(PER_DATA_SEL_PIN) != 0 ? 1 : 0;
+    status[2] = GPIOA_ReadPortPin(PER_DATA_OEN_PIN) != 0 ? 1 : 0;
+    status[3] = 2;
+}
+#else
 void board_set_usb_switch(uint8_t mode)
 {
     switch (mode) {
@@ -65,6 +145,7 @@ void board_read_usb_switch(uint8_t status[USB_SWITCH_STATUS_SIZE])
     status[2] = GPIOA_ReadPortPin(USB_SWITCH_ENABLE_PIN) != 0;
     status[3] = usb_switch_supported;
 }
+#endif
 
 uint32_t board_ticks(void)
 {

@@ -26,8 +26,10 @@ const STALE_REPORT_LIMIT: usize = 128;
 /// Deadline for the MCU to restart before reopen attempts stop.
 const MCU_RECONNECT_TIMEOUT: Duration = Duration::from_millis(2500);
 const MCU_RECONNECT_INTERVAL: Duration = Duration::from_millis(150);
-/// Settle time before confirming the USB switch with a query.
-const USB_SWITCH_SETTLE: Duration = Duration::from_millis(250);
+/// Fallback settle time before confirming a USB switch with a query (Board1 or missed push).
+const USB_SWITCH_SETTLE: Duration = Duration::from_millis(300);
+/// Fallback poll delay while Board2 reports an in-progress cold switch.
+const USB_SWITCH_BUSY_POLL: Duration = Duration::from_millis(200);
 
 pub(crate) enum HidCommand {
     Open,
@@ -345,7 +347,9 @@ fn worker(sender: HidSender, bus: EventBus) {
             }
             HidCommand::Query { payload, kind } => match device.as_ref() {
                 Some(open) => {
-                    if let Err(message) = start_query(open, payload, kind, &mut queries) {
+                    if let Err(message) =
+                        start_query(open, payload, kind, &mut queries, &mut usb_confirm_at, &bus)
+                    {
                         device = None;
                         bus.push(PlatformEvent::QueryFailed {
                             kind,
@@ -425,19 +429,18 @@ fn run_periodic(
         fail_all_queries(queries, bus, "the control interface is not open");
     }
 
-    // Check replies first: the query report is already out, so a non-blocking read suffices.
-    if !queries.is_empty() {
-        if let Some(open) = device.as_ref() {
-            if let Err(message) = poll_queries(open, queries, bus) {
-                log::warn!("HID read failed: {message}");
-                *device = None;
-                fail_all_queries(queries, bus, &message);
-                bus.push(PlatformEvent::HidChanged(LinkState::Failed(message)));
-            }
+    // Continuously drain incoming reports so firmware active pushes (e.g. Board2 SLV_VBUS
+    // changes or switch transitions) arrive immediately even when no query is outstanding.
+    if let Some(open) = device.as_ref() {
+        if let Err(message) = poll_incoming(open, queries, usb_confirm_at, bus) {
+            log::warn!("HID read failed: {message}");
+            *device = None;
+            fail_all_queries(queries, bus, &message);
+            bus.push(PlatformEvent::HidChanged(LinkState::Failed(message)));
         }
     }
 
-    // Confirm a USB switch once the firmware has had time to settle.
+    // Confirm a USB switch once the firmware has had time to settle (or if a push was missed).
     if let Some(at) = *usb_confirm_at {
         if Instant::now() >= at {
             *usb_confirm_at = None;
@@ -448,6 +451,8 @@ fn run_periodic(
                         protocol::query_usb_switch(),
                         ReplyKind::UsbSwitchStatus,
                         queries,
+                        usb_confirm_at,
+                        bus,
                     ) {
                         *device = None;
                         bus.push(PlatformEvent::QueryFailed {
@@ -512,19 +517,51 @@ fn fail_all_queries(queries: &mut Vec<PendingQuery>, bus: &EventBus, message: &s
     }
 }
 
-/// Drain stale reports, write the query and record its deadline.
+fn update_usb_confirm_on_reply(
+    reply: &protocol::Reply,
+    usb_confirm_at: &mut Option<Instant>,
+    now: Instant,
+) {
+    if let protocol::Reply::UsbSwitch(status) = reply {
+        if status.is_board2() {
+            if status.is_busy() {
+                *usb_confirm_at = Some(now + USB_SWITCH_BUSY_POLL);
+            } else {
+                *usb_confirm_at = None;
+            }
+        }
+    }
+}
+
+fn dispatch_incoming_reply(
+    reply: protocol::Reply,
+    queries: &mut Vec<PendingQuery>,
+    usb_confirm_at: &mut Option<Instant>,
+    bus: &EventBus,
+) {
+    if let Some(position) = queries.iter().position(|query| query.kind.matches(&reply)) {
+        queries.remove(position);
+    }
+    update_usb_confirm_on_reply(&reply, usb_confirm_at, Instant::now());
+    bus.push(PlatformEvent::Reply(reply));
+}
+
+/// Dispatch any already-buffered pushes, write the query, and record its deadline.
 fn start_query(
     device: &HidDevice,
     payload: Payload,
     kind: ReplyKind,
     queries: &mut Vec<PendingQuery>,
+    usb_confirm_at: &mut Option<Instant>,
+    bus: &EventBus,
 ) -> Result<(), String> {
     let mut buffer = [0u8; 64];
     for _ in 0..STALE_REPORT_LIMIT {
         match device.read_timeout(&mut buffer, 0) {
-            Ok(read) if read > 0 => {
-                log::trace!("dropping stale input report ({read} bytes)");
-            }
+            Ok(read) if read > 0 => match protocol::parse_reply(&buffer[..read]) {
+                Ok(reply) => dispatch_incoming_reply(reply, queries, usb_confirm_at, bus),
+                Err(error) => log::trace!("dropping malformed buffered report: {error}"),
+            },
             _ => break,
         }
     }
@@ -536,10 +573,11 @@ fn start_query(
     Ok(())
 }
 
-/// Read queued reports, matching replies to pending queries.
-fn poll_queries(
+/// Non-blockingly drain all incoming HID reports and enforce query timeouts.
+fn poll_incoming(
     device: &HidDevice,
     queries: &mut Vec<PendingQuery>,
+    usb_confirm_at: &mut Option<Instant>,
     bus: &EventBus,
 ) -> Result<(), String> {
     let now = Instant::now();
@@ -559,25 +597,13 @@ fn poll_queries(
             index += 1;
         }
     }
-    if queries.is_empty() {
-        return Ok(());
-    }
 
     let mut buffer = [0u8; 64];
     loop {
         match device.read_timeout(&mut buffer, 0) {
             Ok(0) => return Ok(()),
             Ok(read) => match protocol::parse_reply(&buffer[..read]) {
-                Ok(reply) => {
-                    if let Some(position) =
-                        queries.iter().position(|query| query.kind.matches(&reply))
-                    {
-                        queries.remove(position);
-                        bus.push(PlatformEvent::Reply(reply));
-                    } else {
-                        log::debug!("ignoring a reply no query is waiting for: {reply:?}");
-                    }
-                }
+                Ok(reply) => dispatch_incoming_reply(reply, queries, usb_confirm_at, bus),
                 Err(error) => log::debug!("ignoring malformed reply: {error}"),
             },
             Err(error) => return Err(format!("device read failed ({error})")),
@@ -780,6 +806,54 @@ mod tests {
     }
 
     #[test]
+    fn board2_active_push_updates_usb_confirm_deadline() {
+        let now = Instant::now();
+        let mut confirm = Some(now + USB_SWITCH_SETTLE);
+
+        let busy_reply = protocol::Reply::UsbSwitch(protocol::UsbSwitchStatus {
+            power: false,
+            select: true,
+            enable: true,
+            supported: true,
+            hw_rev: 2,
+            board2: Some(protocol::UsbSwitchBoard2Status {
+                master_power: false,
+                slave_power: false,
+                slave_vbus_present: true,
+                busy: true,
+                cooldown: false,
+                target_mode: UsbSwitchMode::Controlled,
+                phase: protocol::UsbSwitchPhase::PowerOffDischarge,
+                last_error: protocol::UsbSwitchError::None,
+                event_seq: 1,
+            }),
+        });
+        update_usb_confirm_on_reply(&busy_reply, &mut confirm, now);
+        assert_eq!(confirm, Some(now + USB_SWITCH_BUSY_POLL));
+
+        let done_reply = protocol::Reply::UsbSwitch(protocol::UsbSwitchStatus {
+            power: true,
+            select: true,
+            enable: false,
+            supported: true,
+            hw_rev: 2,
+            board2: Some(protocol::UsbSwitchBoard2Status {
+                master_power: false,
+                slave_power: true,
+                slave_vbus_present: true,
+                busy: false,
+                cooldown: true,
+                target_mode: UsbSwitchMode::Controlled,
+                phase: protocol::UsbSwitchPhase::Cooldown,
+                last_error: protocol::UsbSwitchError::None,
+                event_seq: 2,
+            }),
+        });
+        update_usb_confirm_on_reply(&done_reply, &mut confirm, now);
+        assert_eq!(confirm, None);
+    }
+
+    #[test]
     fn a_closed_queue_rejects_commands_and_wakes_the_worker() {
         let queue = queue();
         queue.close();
@@ -916,9 +990,12 @@ mod tests {
         // The USB switch query must still answer after a real switch attempt.
         match query_usb_status(&service, &bus, Duration::from_secs(2)) {
             Ok(status) => println!(
-                "usb switch supported={} mode={:?}",
+                "usb switch supported={} hw_rev={} mode={:?} slv_vbus={:?} last_error={:?}",
                 status.supported,
-                status.mode()
+                status.hw_rev,
+                status.mode(),
+                status.slave_vbus_present(),
+                status.last_error()
             ),
             Err(message) => println!("usb switch query did not answer: {message}"),
         }
@@ -943,6 +1020,220 @@ mod tests {
             elapsed < Duration::from_secs(3),
             "shutdown blocked for {elapsed:?}"
         );
+    }
+
+    /// Live Board2 PER USB switch check: active pushes, cold-switch timing, cooldown and telemetry.
+    #[test]
+    #[ignore = "requires a connected Board2 KVM Card"]
+    fn board2_usb_switch_round_trip() {
+        use crate::bus::EventBus;
+        use kvm_core::protocol::{UsbSwitchError, UsbSwitchPhase};
+
+        let bus = EventBus::new();
+        let mut service = HidService::spawn(bus.clone());
+
+        service.try_send(HidCommand::Open).expect("queue open");
+        wait_for_ready(&bus, Duration::from_secs(5)).expect("control interface opens");
+
+        // 1. Check controlled USB (USB1) status via CMD_MOUSE_CFG.
+        service
+            .try_send(HidCommand::Query {
+                payload: protocol::query_mouse_config(),
+                kind: ReplyKind::MouseConfig,
+            })
+            .expect("queue mouse cfg query");
+        match wait_for_reply(&bus, Duration::from_secs(2), ReplyKind::MouseConfig) {
+            Ok(protocol::Reply::MouseConfig(mc)) => println!(
+                "mouse_cfg: topology={:?} mouse_proto={:?} kb_proto={:?} configured={}",
+                mc.topology, mc.mouse_protocol, mc.keyboard_protocol, mc.configured
+            ),
+            other => println!("mouse_cfg query result: {other:?}"),
+        }
+
+        // 2. Query initial Board2 USB switch telemetry.
+        let initial = query_usb_status(&service, &bus, Duration::from_secs(2))
+            .expect("initial usb switch query");
+        println!("initial: {initial:?}");
+        assert!(initial.is_board2(), "expected Board2 (hw_rev=2)");
+        let initial_b2 = initial.board2.expect("board2 telemetry");
+        println!(
+            "initial summary: mode={:?} mst_pwr={} slv_pwr={} slv_vbus={} busy={} cooldown={} phase={:?} err={:?} seq={}",
+            initial.mode(),
+            initial_b2.master_power,
+            initial_b2.slave_power,
+            initial_b2.slave_vbus_present,
+            initial_b2.busy,
+            initial_b2.cooldown,
+            initial_b2.phase,
+            initial_b2.last_error,
+            initial_b2.event_seq
+        );
+
+        let collect_usb_pushes =
+            |bus: &EventBus, window: Duration| -> Vec<(Duration, protocol::UsbSwitchStatus)> {
+                let start = Instant::now();
+                let mut seen = Vec::new();
+                while start.elapsed() < window {
+                    for event in bus.drain() {
+                        if let PlatformEvent::Reply(protocol::Reply::UsbSwitch(status)) = event {
+                            seen.push((start.elapsed(), status));
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                seen
+            };
+
+        // Drain any pending events before starting transition checks.
+        let _ = bus.drain();
+
+        // 3. Test Controller -> Disconnected (expect busy push + IDLE Disconnected push in ~10ms).
+        println!("--- Step 3: Switch -> Disconnected ---");
+        service
+            .try_send(HidCommand::UsbSwitch(UsbSwitchMode::Disconnected))
+            .expect("switch off");
+        let off_pushes = collect_usb_pushes(&bus, Duration::from_millis(120));
+        for (dt, st) in &off_pushes {
+            let b2 = st.board2.unwrap();
+            println!(
+                "  +{:>4}ms: mode={:?} mst={} slv={} vbus={} busy={} cd={} phase={:?} err={:?} seq={}",
+                dt.as_millis(),
+                st.mode(),
+                b2.master_power,
+                b2.slave_power,
+                b2.slave_vbus_present,
+                b2.busy,
+                b2.cooldown,
+                b2.phase,
+                b2.last_error,
+                b2.event_seq
+            );
+        }
+        let last_off = off_pushes.last().expect("received Disconnected push").1;
+        assert_eq!(last_off.mode(), Some(UsbSwitchMode::Disconnected));
+        assert!(!last_off.board2.unwrap().master_power);
+        assert!(!last_off.board2.unwrap().slave_power);
+
+        // 4. Quick Disconnected -> Controller after ~120ms (must finish remaining T2 + T3 -> Cooldown -> Idle).
+        println!("--- Step 4: Quick Switch Disconnected -> Controller ---");
+        service
+            .try_send(HidCommand::UsbSwitch(UsbSwitchMode::Controller))
+            .expect("switch controller");
+        let on_pushes = collect_usb_pushes(&bus, Duration::from_millis(600));
+        for (dt, st) in &on_pushes {
+            let b2 = st.board2.unwrap();
+            println!(
+                "  +{:>4}ms: mode={:?} mst={} slv={} vbus={} busy={} cd={} phase={:?} err={:?} seq={}",
+                dt.as_millis(),
+                st.mode(),
+                b2.master_power,
+                b2.slave_power,
+                b2.slave_vbus_present,
+                b2.busy,
+                b2.cooldown,
+                b2.phase,
+                b2.last_error,
+                b2.event_seq
+            );
+        }
+        let last_on = on_pushes.last().expect("received Controller push").1;
+        assert_eq!(last_on.mode(), Some(UsbSwitchMode::Controller));
+        assert!(last_on.board2.unwrap().master_power);
+        assert!(!last_on.board2.unwrap().slave_power);
+        assert!(!last_on.board2.unwrap().cooldown);
+        assert_eq!(last_on.board2.unwrap().phase, UsbSwitchPhase::Idle);
+
+        // 5. Test Controller -> Controlled (depends on live SLV_VBUS!).
+        println!(
+            "--- Step 5: Switch Controller -> Controlled (slv_vbus={}) ---",
+            last_on.board2.unwrap().slave_vbus_present
+        );
+        service
+            .try_send(HidCommand::UsbSwitch(UsbSwitchMode::Controlled))
+            .expect("switch controlled");
+        let slv_pushes = collect_usb_pushes(&bus, Duration::from_millis(750));
+        for (dt, st) in &slv_pushes {
+            let b2 = st.board2.unwrap();
+            println!(
+                "  +{:>4}ms: mode={:?} mst={} slv={} vbus={} busy={} cd={} phase={:?} err={:?} seq={}",
+                dt.as_millis(),
+                st.mode(),
+                b2.master_power,
+                b2.slave_power,
+                b2.slave_vbus_present,
+                b2.busy,
+                b2.cooldown,
+                b2.phase,
+                b2.last_error,
+                b2.event_seq
+            );
+        }
+        let last_slv = slv_pushes.last().expect("received Controlled response").1;
+        if last_on.board2.unwrap().slave_vbus_present {
+            assert_eq!(last_slv.mode(), Some(UsbSwitchMode::Controlled));
+            assert!(!last_slv.board2.unwrap().master_power);
+            assert!(last_slv.board2.unwrap().slave_power);
+            assert!(!last_slv.board2.unwrap().cooldown);
+
+            // 6. Switch back Controlled -> Controller and test cooldown rejection immediately after T1+T2+T3.
+            println!("--- Step 6: Switch Controlled -> Controller + Cooldown Reject ---");
+            service
+                .try_send(HidCommand::UsbSwitch(UsbSwitchMode::Controller))
+                .expect("switch back controller");
+            let back_pushes = collect_usb_pushes(&bus, Duration::from_millis(320));
+            for (dt, st) in &back_pushes {
+                let b2 = st.board2.unwrap();
+                println!(
+                    "  +{:>4}ms: mode={:?} mst={} slv={} vbus={} busy={} cd={} phase={:?} err={:?} seq={}",
+                    dt.as_millis(),
+                    st.mode(),
+                    b2.master_power,
+                    b2.slave_power,
+                    b2.slave_vbus_present,
+                    b2.busy,
+                    b2.cooldown,
+                    b2.phase,
+                    b2.last_error,
+                    b2.event_seq
+                );
+            }
+            // Should currently be in Cooldown; send a rapid switch to verify ERR_BUSY rejection.
+            service
+                .try_send(HidCommand::UsbSwitch(UsbSwitchMode::Controlled))
+                .expect("send cooldown spam");
+            let cd_pushes = collect_usb_pushes(&bus, Duration::from_millis(500));
+            for (dt, st) in &cd_pushes {
+                let b2 = st.board2.unwrap();
+                println!(
+                    "  cd+{:>4}ms: mode={:?} mst={} slv={} vbus={} busy={} cd={} phase={:?} err={:?} seq={}",
+                    dt.as_millis(),
+                    st.mode(),
+                    b2.master_power,
+                    b2.slave_power,
+                    b2.slave_vbus_present,
+                    b2.busy,
+                    b2.cooldown,
+                    b2.phase,
+                    b2.last_error,
+                    b2.event_seq
+                );
+            }
+            assert!(
+                cd_pushes
+                    .iter()
+                    .any(|(_, st)| st.last_error() == UsbSwitchError::Busy),
+                "expected ERR_BUSY rejection during cooldown"
+            );
+            let final_st = cd_pushes.last().expect("final idle push").1;
+            assert_eq!(final_st.mode(), Some(UsbSwitchMode::Controller));
+            assert!(!final_st.is_cooldown());
+        } else {
+            assert_eq!(last_slv.mode(), Some(UsbSwitchMode::Controller));
+            assert_eq!(last_slv.last_error(), UsbSwitchError::NoSlaveVbus);
+        }
+
+        assert_no_failure(&bus);
+        service.shutdown();
     }
 
     fn wait_for_ready(bus: &crate::bus::EventBus, timeout: Duration) -> Result<(), String> {

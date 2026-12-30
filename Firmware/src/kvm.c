@@ -5,6 +5,7 @@
 #include "led_fx.h"
 #include "usb_descriptors.h"
 #include "usb_device.h"
+#include "usb_switch.h"
 
 enum {
     CMD_KEYBOARD = 1,
@@ -24,8 +25,6 @@ enum {
 };
 
 static volatile uint8_t keyboard_leds;
-/* Deliberately retain fields not written by the current command. */
-static uint8_t reply[KVM_COMMAND_REPORT_SIZE];
 
 static void send_mouse_status(void)
 {
@@ -34,6 +33,7 @@ static void send_mouse_status(void)
     uint8_t mouse_protocol;
     uint8_t keyboard_protocol;
     bool configured;
+    uint8_t reply[KVM_COMMAND_REPORT_SIZE] = {0};
 
     kvm_usb_get_status(&topology, &flags, &mouse_protocol, &keyboard_protocol, &configured);
     reply[0] = CMD_MOUSE_CFG;
@@ -44,8 +44,6 @@ static void send_mouse_status(void)
     reply[5] = mouse_protocol;
     reply[6] = keyboard_protocol;
     reply[7] = configured ? 1 : 0;
-    reply[8] = 0;
-    reply[9] = 0;
     kvm_usb_send_reply(reply);
 }
 
@@ -67,24 +65,20 @@ static void handle_mouse_config(const uint8_t *payload)
 
 static void handle_usb_switch(uint8_t mode)
 {
-    printf("USB SWITCH: ");
+    /* Stage only in ISR; main-loop usb_switch_poll() performs GPIO and status push. */
     switch (mode) {
     case USB_SWITCH_DISCONNECTED:
     case USB_SWITCH_CONTROLLER:
     case USB_SWITCH_CONTROLLED:
-        board_set_usb_switch(mode);
-        led_fx_on_usb_switch(mode);
-        printf("%c", '0' + mode);
+        usb_switch_request(mode);
         break;
     case USB_SWITCH_QUERY:
-        reply[0] = CMD_USB_SWITCH;
-        reply[KVM_PAYLOAD_OFFSET] = USB_SWITCH_QUERY;
-        board_read_usb_switch(&reply[KVM_PAYLOAD_OFFSET + 1]);
-        kvm_usb_send_reply(reply);
-        printf("3");
+        usb_switch_request_query();
+        break;
+    default:
+        /* v2 reserved subcommands (e.g. 4=CONFIG) are ignored in v1. */
         break;
     }
-    printf("\r\n");
 }
 
 void kvm_handle_command(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
@@ -105,12 +99,14 @@ void kvm_handle_command(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
         kvm_usb_send_mouse_relative(payload);
         led_fx_on_mouse_rel(payload);
         break;
-    case CMD_KEYBOARD_LEDS:
+    case CMD_KEYBOARD_LEDS: {
+        uint8_t reply[KVM_COMMAND_REPORT_SIZE] = {0};
         printf("HIDKeyLightsCode: ");
         reply[0] = CMD_KEYBOARD_LEDS;
         reply[KVM_PAYLOAD_OFFSET] = keyboard_leds;
         kvm_usb_send_reply(reply);
         break;
+    }
     case CMD_RESET:
         printf("SYS_ResetExecute: ");
         SYS_ResetExecute();
@@ -130,12 +126,19 @@ void kvm_handle_command(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
 void kvm_poll(void)
 {
     kvm_usb_poll();
+    usb_switch_poll();
     /* Both USB interrupts touch the reply endpoint and protocol state. */
     PFIC_DisableIRQ(USB_IRQn);
     PFIC_DisableIRQ(USB2_IRQn);
-    const bool protocol_changed = kvm_usb_take_protocol_change();
-    if (protocol_changed) {
-        send_mouse_status();
+    if (kvm_usb_reply_ready()) {
+        if (kvm_usb_take_protocol_change()) {
+            send_mouse_status();
+        } else {
+            uint8_t reply[KVM_COMMAND_REPORT_SIZE] = {0};
+            if (usb_switch_take_reply(reply)) {
+                kvm_usb_send_reply(reply);
+            }
+        }
     }
     PFIC_EnableIRQ(USB_IRQn);
     PFIC_EnableIRQ(USB2_IRQn);

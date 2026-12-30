@@ -24,6 +24,7 @@ typedef enum {
     ALERT_SWITCH_CONTROLLER,
     ALERT_SWITCH_CONTROLLED,
     ALERT_SWITCH_OFF,
+    ALERT_SWITCH_ERROR,
     ALERT_SECURE_ATTENTION,
     ALERT_CONNECTED,
 } Alert;
@@ -151,6 +152,14 @@ static bool render_alert(uint8_t grb[3])
         flashing = false;
         value = alert_age < duration ? MAX_BRIGHTNESS * (duration - alert_age) / duration : 0;
         break;
+    case ALERT_SWITCH_ERROR:
+        hue = 0;
+        saturation = 255;
+        flash_on_ms = 60;
+        flash_period_ms = 120;
+        duration = 300;
+        flashing = true;
+        break;
     case ALERT_SECURE_ATTENTION:
         hue = (alert_age / 50) % 2 == 0 ? 0 : 170;
         duration = 300;
@@ -242,6 +251,11 @@ void led_fx_on_usb_switch(uint8_t mode)
     case USB_SWITCH_CONTROLLER: events.alert = ALERT_SWITCH_CONTROLLER; break;
     case USB_SWITCH_CONTROLLED: events.alert = ALERT_SWITCH_CONTROLLED; break;
     }
+}
+
+void led_fx_on_usb_switch_error(void)
+{
+    events.alert = ALERT_SWITCH_ERROR;
 }
 
 void led_fx_on_pixel_cmd(const uint8_t grb[3])

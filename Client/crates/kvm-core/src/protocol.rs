@@ -117,7 +117,7 @@ impl core::fmt::Display for Payload {
     }
 }
 
-/// USB2 interface layout.
+/// Controlled-port USB interface layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseTopology {
     Dual,
@@ -312,6 +312,15 @@ impl UsbSwitchMode {
         }
     }
 
+    pub const fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Disconnected),
+            1 => Some(Self::Controller),
+            2 => Some(Self::Controlled),
+            _ => None,
+        }
+    }
+
     pub const fn query_byte() -> u8 {
         3
     }
@@ -326,14 +335,80 @@ impl UsbSwitchMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsbSwitchPhase {
+    Idle,
+    BootWait,
+    DisconnectingData,
+    PowerOffDischarge,
+    PowerOnStabilize,
+    Cooldown,
+    Unknown(u8),
+}
+
+impl UsbSwitchPhase {
+    pub const fn from_byte(byte: u8) -> Self {
+        match byte {
+            0 => Self::Idle,
+            1 => Self::BootWait,
+            2 => Self::DisconnectingData,
+            3 => Self::PowerOffDischarge,
+            5 => Self::PowerOnStabilize,
+            7 => Self::Cooldown,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsbSwitchError {
+    None,
+    NoSlaveVbus,
+    Busy,
+    SlaveVbusLost,
+    InvalidArg,
+    Unknown(u8),
+}
+
+impl UsbSwitchError {
+    pub const fn from_byte(byte: u8) -> Self {
+        match byte {
+            0 => Self::None,
+            1 => Self::NoSlaveVbus,
+            2 => Self::Busy,
+            3 => Self::SlaveVbusLost,
+            4 => Self::InvalidArg,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
+/// Extended PER USB switch telemetry reported by Board2 (`hw_rev >= 2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsbSwitchBoard2Status {
+    pub master_power: bool,
+    pub slave_power: bool,
+    pub slave_vbus_present: bool,
+    pub busy: bool,
+    pub cooldown: bool,
+    pub target_mode: UsbSwitchMode,
+    pub phase: UsbSwitchPhase,
+    pub last_error: UsbSwitchError,
+    pub event_seq: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbSwitchStatus {
     pub power: bool,
-    /// Selection line (`IN`).
+    /// Selection line (`IN` on Board1, `S`/`PA14` on Board2).
     pub select: bool,
-    /// Enable line, active low (`EN#`).
+    /// Enable line, active low (`EN#` on Board1, `OE#`/`PA15` on Board2).
     pub enable: bool,
     /// False when this board has no switch fitted.
     pub supported: bool,
+    /// Hardware revision (`0` = unsupported, `1` = Board1, `2` = Board2).
+    pub hw_rev: u8,
+    /// Extended telemetry populated only when `hw_rev >= 2`.
+    pub board2: Option<UsbSwitchBoard2Status>,
 }
 
 impl UsbSwitchStatus {
@@ -349,6 +424,38 @@ impl UsbSwitchStatus {
         } else {
             UsbSwitchMode::Controller
         })
+    }
+
+    pub const fn is_board2(&self) -> bool {
+        self.hw_rev >= 2 && self.board2.is_some()
+    }
+
+    pub const fn slave_vbus_present(&self) -> Option<bool> {
+        match self.board2 {
+            Some(status) => Some(status.slave_vbus_present),
+            None => None,
+        }
+    }
+
+    pub const fn is_busy(&self) -> bool {
+        match self.board2 {
+            Some(status) => status.busy,
+            None => false,
+        }
+    }
+
+    pub const fn is_cooldown(&self) -> bool {
+        match self.board2 {
+            Some(status) => status.cooldown,
+            None => false,
+        }
+    }
+
+    pub const fn last_error(&self) -> UsbSwitchError {
+        match self.board2 {
+            Some(status) => status.last_error,
+            None => UsbSwitchError::None,
+        }
     }
 }
 
@@ -505,11 +612,33 @@ pub fn parse_payload(payload: &[u8; PAYLOAD_LEN]) -> Result<Reply, ReplyError> {
                     field: payload[2],
                 });
             }
+            let hw_rev = payload[6];
+            let board2 = if hw_rev >= 2 {
+                let flags = payload[7];
+                let state_cfg = payload[8];
+                let diag = payload[9];
+                Some(UsbSwitchBoard2Status {
+                    master_power: flags & 0x01 != 0,
+                    slave_power: flags & 0x02 != 0,
+                    slave_vbus_present: flags & 0x04 != 0,
+                    busy: flags & 0x08 != 0,
+                    cooldown: flags & 0x10 != 0,
+                    target_mode: UsbSwitchMode::from_byte(state_cfg & 0x03)
+                        .unwrap_or(UsbSwitchMode::Disconnected),
+                    phase: UsbSwitchPhase::from_byte((state_cfg >> 2) & 0x07),
+                    last_error: UsbSwitchError::from_byte(diag & 0x0F),
+                    event_seq: (diag >> 4) & 0x0F,
+                })
+            } else {
+                None
+            };
             Ok(Reply::UsbSwitch(UsbSwitchStatus {
                 power: payload[3] != 0,
                 select: payload[4] != 0,
                 enable: payload[5] != 0,
-                supported: payload[6] != 0,
+                supported: hw_rev != 0,
+                hw_rev,
+                board2,
             }))
         }
         command::MOUSE_CONFIG => {
@@ -816,7 +945,62 @@ mod tests {
         match parse_reply(&raw) {
             Ok(Reply::UsbSwitch(status)) => {
                 assert!(!status.supported);
+                assert_eq!(status.hw_rev, 0);
+                assert_eq!(status.board2, None);
                 assert_eq!(status.mode(), None);
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+    }
+
+    #[test]
+    fn usb_switch_board1_reply_ignores_dirty_trailing_bytes() {
+        // Legacy Board1 firmware could leave payload[7] = 1 from a prior CMD_MOUSE_CFG reply.
+        let raw = [6u8, 0, 3, 1, 0, 0, 1, 0xFF, 0xAA, 0x55];
+        match parse_reply(&raw) {
+            Ok(Reply::UsbSwitch(status)) => {
+                assert!(status.supported);
+                assert_eq!(status.hw_rev, 1);
+                assert_eq!(status.board2, None);
+                assert!(!status.is_board2());
+                assert_eq!(status.slave_vbus_present(), None);
+                assert!(!status.is_busy());
+                assert!(!status.is_cooldown());
+                assert_eq!(status.last_error(), UsbSwitchError::None);
+                assert_eq!(status.mode(), Some(UsbSwitchMode::Controller));
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+    }
+
+    #[test]
+    fn usb_switch_board2_reply_decodes_all_telemetry_fields() {
+        // Slave connected, SLV_VBUS present, cooldown active, target=Controlled, phase=Cooldown(7),
+        // t2_preset=1, last_error=SlaveVbusLost(3), event_seq=0xA.
+        let flags = 0x02 | 0x04 | 0x10;
+        let state_cfg = 2 | (7 << 2) | (1 << 5);
+        let diag = 3 | (0xA << 4);
+        let raw = [6u8, 0, 3, 1, 1, 0, 2, flags, state_cfg, diag];
+        match parse_reply(&raw) {
+            Ok(Reply::UsbSwitch(status)) => {
+                assert!(status.supported);
+                assert_eq!(status.hw_rev, 2);
+                assert!(status.is_board2());
+                assert_eq!(status.mode(), Some(UsbSwitchMode::Controlled));
+                assert_eq!(status.slave_vbus_present(), Some(true));
+                assert!(!status.is_busy());
+                assert!(status.is_cooldown());
+                assert_eq!(status.last_error(), UsbSwitchError::SlaveVbusLost);
+                let b2 = status.board2.expect("board2 telemetry");
+                assert!(!b2.master_power);
+                assert!(b2.slave_power);
+                assert!(b2.slave_vbus_present);
+                assert!(!b2.busy);
+                assert!(b2.cooldown);
+                assert_eq!(b2.target_mode, UsbSwitchMode::Controlled);
+                assert_eq!(b2.phase, UsbSwitchPhase::Cooldown);
+                assert_eq!(b2.last_error, UsbSwitchError::SlaveVbusLost);
+                assert_eq!(b2.event_seq, 0xA);
             }
             other => panic!("unexpected reply {other:?}"),
         }

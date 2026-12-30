@@ -34,13 +34,17 @@
 
 ### 1. 固件
 
-需要 [PlatformIO](https://platformio.org/)。
+需要 [PlatformIO](https://platformio.org/)。默认构建环境为 **`ch582f_board2`**（Board2 硬件：`KVM_BOARD_REV=2`，`KVM_USB_CONTROLLER_PORT=2`）；如需编译旧版 Board1，可显式指定环境：
 
 ```bash
 cd Firmware
-pio run
+pio run                            # 默认编译 Board2 (ch582f_board2)
 # 连接 WCH-Link 等下载器后烧录：
 pio run -t upload
+
+# 旧版 Board1 兼容编译：
+pio run -e ch582f                  # Board1（USB1 控制端 / USB2 被控端）
+pio run -e ch582f_usb2_controller  # Board1（USB2 控制端 / USB1 被控端）
 ```
 
 ### 2. 客户端
@@ -99,13 +103,18 @@ cargo run --release -p kvm-desktop
 
 `CMD_MOUSE_CFG (8)` 帧：`B[2]=0x00` 查询，`B[2]=0x01` 设置（`B[3]=topology`, `B[4]=flags`），应答 `B[2]=0x80`, `B[3]=topology`, `B[4]=flags`, `B[5]=mouse_proto`, `B[6]=kb_proto`, `B[7]=configured`。`topology`：`0` Dual、`1` BootOnly、`2` AbsOnly；`flags`：`bit0` Boot 模式只发 3 字节，`bit1` 写入 DataFlash。
 
-板级引脚：WS2812B 数据 `PA13`；USB 切换 `PB4`（电源）、`PB7`（选择）、`PA12`（使能）；UART1 调试波特率 `115200`。
+`CMD_USB_SWITCH (6)` 帧：`B[2]=0` 断开、`1` 控制端（Master）、`2` 被控端（Slave）、`3` 查询。状态帧 `B[2]=3`, `B[3]=power`, `B[4]=select`, `B[5]=enable`, `B[6]=hw_rev`（`0` 不支持、`1` Board1、`2` Board2）。当 `hw_rev == 2`（Board2）时，扩展字段 `B[7]=hw_flags`（`bit0` `PA4`/`U6`、`bit1` `PA5`/`U8`、`bit2` `PB4` 消抖 `SLV_VBUS`、`bit3` `busy`、`bit4` `cooldown`）、`B[8]=state_cfg`（`bits 0..1` `target_mode`、`bits 2..4` `fsm_phase`、`bits 5..7` 预留 `t2_preset`）、`B[9]=diag`（`bits 0..3` `last_error`：`0=OK, 1=NO_SLAVE_VBUS, 2=BUSY, 3=SLV_VBUS_LOST, 4=INVALID_ARG`；`bits 4..7` 4-bit 递增 `event_seq`），且状态变化、拒切与掉电保护时由固件主动推送。
+
+板级引脚：
+- 公共：WS2812B 数据 `PA13`；UART1 调试口 `PA8`/`PA9`（波特率 `115200`）。
+- **Board2**（默认 `ch582f_board2`）：双 `CH334F` 端口映射为 `USB2`（`PB13/PB12`）控制端、`USB1`（`PB11/PB10`）被控端；PER USB 切换使用 `PA4`（`U6`/`MST_VBUS` 理想二极管使能）、`PA5`（`U8`/`SLV_VBUS` 使能）、`PA14`（`U4 TS3USB221A S`）、`PA15`（`U4 OE#`）、`PB4`（`SLV_VBUS` 1:1 分压浮空输入检测）。采用 Break-Before-Make 冷切换（`T1=10 ms / T2=200 ms / T3=30 ms / T4=350 ms`）与 `PB4` 20 ms 消抖掉电安全断开保护。
+- **Board1**（`ch582f` / `ch582f_usb2_controller`）：单路切换 `PB4`（电源）、`PB7`（选择）、`PA12`（使能）。
 
 ### WS2812B 灯效
 
 - L1：未枚举时琥珀色 2.8 秒呼吸，已配置后休眠为紫色 4 秒呼吸，Boot 协议为青色 2.2 秒呼吸，Report 协议为冰蓝色 2.8 秒呼吸；四种状态的呼吸最低点均完全熄灭。
 - L2：模式 D，键盘状态变化、鼠标移动 / 点击 / 滚轮唤醒匀速彩虹，每 16 ms 色相加 2；停止操作 1.5 秒后用 300 ms 渐变回 L1，重复的静止报文不会续亮。
-- L3：Caps Lock 开启薄荷绿四闪、关闭珊瑚红四闪（均降低饱和度，避免纯绿 / 纯红），每次亮 128 ms、间隔灭 112 ms，总长 848 ms；Num Lock 保持开启暖金双闪、关闭冰蓝单闪。USB 通道切至控制端青色双闪、被控端翠绿双闪、断开红色渐暗；拓扑重枚举期间紫色快闪，成功后翠绿单闪；Ctrl + Alt + Del 红蓝短脉冲。
+- L3：Caps Lock 开启薄荷绿四闪、关闭珊瑚红四闪（均降低饱和度，避免纯绿 / 纯红），每次亮 128 ms、间隔灭 112 ms，总长 848 ms；Num Lock 保持开启暖金双闪、关闭冰蓝单闪。USB 通道切至控制端青色双闪、被控端翠绿双闪、断开红色渐暗，拒切或运行期掉电保护为红色快速三闪（亮 60 ms / 灭 60 ms × 3，总长 300 ms）；拓扑重枚举期间紫色快闪，成功后翠绿单闪；Ctrl + Alt + Del 红蓝短脉冲。
 - 三层共用 HSV 峰值亮度 `100` 和 Gamma 2.2 校正，呼吸 / 渐隐仍按包络变化；上电稳定 100 ms 后有约半秒的彩虹自检。
 - 保持原有 `CMD_PIXEL (5)` 的 `G,R,B` 原始字节语义，异步更新并静态覆盖自治灯效直到复位；不解析额外模式 / 亮度 / 持久化字段，也不修改客户端。
 - 发送器驻留 SRAM，保留并恢复中断使能状态，帧后至少保持低电平 300 µs；相同颜色不重复发送。
@@ -124,11 +133,14 @@ cargo run --release -p kvm-desktop
 
 ## 开发
 
-灯效主机测试（VS x64 开发者命令提示符，在仓库根目录执行；产物写入固件构建目录）：
+固件主机单测（VS x64 开发者命令提示符，在仓库根目录执行；产物写入固件构建目录）：
 
 ```bat
 cl /nologo /std:c11 /W4 /wd4244 /I Firmware\tests\stubs /I Firmware\include Firmware\tests\test_led_fx.c Firmware\src\led_fx.c /Fo:Firmware\.pio\ /Fe:Firmware\.pio\test_led_fx.exe
 Firmware\.pio\test_led_fx.exe
+
+cl /nologo /std:c11 /W4 /wd4244 /I Firmware\tests\stubs /I Firmware\include Firmware\tests\test_usb_switch.c Firmware\src\usb_switch.c /Fo:Firmware\.pio\ /Fe:Firmware\.pio\test_usb_switch.exe
+Firmware\.pio\test_usb_switch.exe
 ```
 
 ```bash
@@ -157,4 +169,4 @@ tag 与版本号不一致时工作流会在上传前失败；`v1.2.0-beta.1` 这
 - 文本输入按 US-QWERTY 布局发送，不受支持的字符会在发送前提示。
 - Windows 按 `VID + PID + bcdDevice` 缓存复合设备布局；固件会随受控侧拓扑递增 `bcdDevice`（Dual `0x0200` / BootOnly `0x0201` / AbsOnly `0x0202`），无需手动删除设备。
 - 相对鼠标依赖本方案的新固件；客户端连续三次查询不到鼠标配置时会自动降级为绝对模式并提示升级固件。
-- 当前版本：`1.2.0`。
+- 当前版本：`2.0.0`。

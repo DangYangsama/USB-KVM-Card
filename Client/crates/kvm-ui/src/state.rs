@@ -1,6 +1,6 @@
 //! UI state types driven by `egui`'s monotonic frame clock (`input.time`), not `Instant::now`.
 
-use kvm_core::{LinkState, UsbSwitchMode};
+use kvm_core::{LinkState, UsbSwitchBoard2Status, UsbSwitchMode};
 
 use crate::i18n::Lang;
 
@@ -179,6 +179,28 @@ pub struct UsbState {
     pub supported: Option<bool>,
     pub busy: bool,
     pub error: Option<String>,
+    /// Hardware revision reported by the firmware (`Some(2)` for Board2).
+    pub hw_rev: Option<u8>,
+    /// Extended telemetry populated when connected to Board2 (`hw_rev >= 2`).
+    pub board2: Option<UsbSwitchBoard2Status>,
+}
+
+impl UsbState {
+    pub fn is_board2(&self) -> bool {
+        self.hw_rev.is_some_and(|rev| rev >= 2) && self.board2.is_some()
+    }
+
+    pub fn slave_vbus_present(&self) -> Option<bool> {
+        self.board2.map(|status| status.slave_vbus_present)
+    }
+
+    pub fn can_select_target(&self) -> bool {
+        self.slave_vbus_present() != Some(false)
+    }
+
+    pub fn in_cooldown(&self) -> bool {
+        self.board2.is_some_and(|status| status.cooldown)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]

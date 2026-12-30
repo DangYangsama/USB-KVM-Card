@@ -53,7 +53,11 @@ typedef struct {
 } UsbEndpoint;
 
 #ifndef KVM_USB_CONTROLLER_PORT
+#if KVM_BOARD_REV == 2
+#define KVM_USB_CONTROLLER_PORT 2
+#else
 #define KVM_USB_CONTROLLER_PORT 1
+#endif
 #endif
 
 #if KVM_USB_CONTROLLER_PORT != 1 && KVM_USB_CONTROLLER_PORT != 2
@@ -217,6 +221,12 @@ static uint8_t interface_report_length(uint8_t interface)
                    : KVM_MOUSE_REL_REPORT_SIZE;
     }
     return KVM_MOUSE_REPORT_SIZE;
+}
+
+bool kvm_usb_reply_ready(void)
+{
+    return controller_port->setup->configuration != 0 &&
+           (*controller_port->ep[EP_COMMAND].control & MASK_UEP_T_RES) == UEP_T_RES_NAK;
 }
 
 void kvm_usb_send_reply(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
