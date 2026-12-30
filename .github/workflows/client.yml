@@ -1,6 +1,6 @@
 name: Client CI
 
-# The desktop client lives in `Client/`; the firmware and the repository root are
+# The desktop and web clients live in `Client/`; the firmware and the repository root are
 # not built here.
 on:
   push:
@@ -46,7 +46,37 @@ jobs:
       - name: Tests
         run: cargo test --workspace
 
-      # The planned Web client reuses both shared crates. Compiling them for
-      # wasm32 keeps native-only APIs (Instant, std::fs, threads) out of them.
-      - name: Web readiness of the shared crates
-        run: cargo check -p kvm-core -p kvm-ui --target wasm32-unknown-unknown
+      # Keep shared crates and kvm-web compiling cleanly for WebAssembly.
+      - name: WebAssembly check
+        run: cargo check -p kvm-core -p kvm-ui -p kvm-web --target wasm32-unknown-unknown
+
+  web:
+    name: Web client (wasm32 clippy & trunk build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Client
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned Rust toolchain
+        run: rustup show
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Client -> target
+          shared-key: web-ci
+
+      - name: Host tests for shared & web pure modules
+        run: cargo test -p kvm-core -p kvm-ui -p kvm-web
+
+      - name: Clippy (wasm32)
+        run: cargo clippy -p kvm-web --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Install Trunk
+        uses: taiki-e/install-action@trunk
+
+      - name: Trunk release build
+        working-directory: Client/crates/kvm-web
+        run: trunk build --release --public-url ./

@@ -481,6 +481,22 @@ pub const fn neutral_relative_mouse() -> Payload {
     Payload(bytes)
 }
 
+/// Merges two consecutive button-free relative mouse moves, saturating at `-127..=127` and returning the remainder.
+pub fn merge_relative_move(previous: &mut Payload, payload: Payload) -> Option<Payload> {
+    let sum_x = previous.byte(3) as i8 as i16 + payload.byte(3) as i8 as i16;
+    let sum_y = previous.byte(4) as i8 as i16 + payload.byte(4) as i8 as i16;
+    let merged_x = sum_x.clamp(RELATIVE_MIN, RELATIVE_MAX) as i8;
+    let merged_y = sum_y.clamp(RELATIVE_MIN, RELATIVE_MAX) as i8;
+    let remainder_x = (sum_x - i16::from(merged_x)) as i8;
+    let remainder_y = (sum_y - i16::from(merged_y)) as i8;
+    *previous = relative_mouse_report(0, merged_x, merged_y, 0);
+    if remainder_x == 0 && remainder_y == 0 {
+        None
+    } else {
+        Some(relative_mouse_report(0, remainder_x, remainder_y, 0))
+    }
+}
+
 pub const fn query_mouse_config() -> Payload {
     let mut bytes = [0u8; PAYLOAD_LEN];
     bytes[0] = command::MOUSE_CONFIG;

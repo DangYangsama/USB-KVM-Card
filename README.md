@@ -3,22 +3,23 @@
 基于 **CH582F** 的 USB KVM 方案：目标电脑的画面通过 HDMI 采集卡进入本机，本机的键盘和鼠标经 CH582F 固件以标准 USB HID 设备注入目标电脑。
 
 - `Firmware/` — CH582F 固件（C + PlatformIO）
-- `Client/` — Windows 桌面客户端（Rust + egui）
+- `Client/` — 桌面端（Windows 原生）与网页端（WebAssembly 跨平台）客户端（Rust + egui）
 - `MS2109/` — MS2109 采集芯片 EEPROM 固件（`ms2109-pro.bin`）
 
 ## 功能
 
 **客户端**
 
-- 枚举并连接 UVC 采集设备，选择分辨率、帧率与像素格式（Auto / MJPEG / YUYV / NV12）。
+- 枚举并连接 UVC 采集设备，选择分辨率、帧率与像素格式（桌面端支持 Auto / MJPEG / YUYV / NV12；网页端通过 WebGL2 零拷贝纹理直传画面）。
+- 网页端支持采集卡 USB 音频监听与工具栏一键静音/开启开关（默认静音，关闭回声消除/降噪/自动增益以保留原声，支持自动匹配或手动切换音频输入设备）。
 - Fit / Stretch 两种画面显示模式，实时 FPS 统计，一键截图。
 - 绝对坐标鼠标、滚轮与键盘转发；默认 `F12` 释放鼠标，窗口失焦时自动释放。
-- 控制期间用低级键盘钩子接管本机键盘：Windows 键与 `Win+E`、`Alt+Tab` 等系统快捷键只发送给目标机。
-- **鼠标 Boot / Report 双模**：`Auto` 按目标机实际协议自动切换；BIOS/UEFI 下使用相对指针并锁定本机光标，桌面下使用绝对坐标；也可手动强制任一模式。
+- 控制期间接管本机键盘：桌面端使用低级键盘钩子，网页端在控制态拦截浏览器快捷键并在全屏下联动 `Keyboard Lock` 锁定系统快捷键。
+- **鼠标 Boot / Report 双模**：`Auto` 按目标机实际协议自动切换；BIOS/UEFI 下使用相对指针并锁定本机光标（网页端使用 Pointer Lock + `unadjustedMovement`），桌面下使用绝对坐标；也可手动强制任一模式。
 - 相对模式支持灵敏度调节、亚像素累加与大幅位移拆包，无视频信号时仍可盲控目标机。
 - 预设快捷键、自定义组合键、文本输入（可选择适合 BIOS/UEFI 的慢速节奏）。
 - 查询键盘 LED（Num / Caps / Scroll）、切换 USB 数据通道、重启 MCU。
-- 深色 / 浅色主题，配置自动保存。
+- 深色 / 浅色主题，配置自动保存，桌面版与网页版 `config.json` 可互相导入导出。
 - 界面支持简体中文与 English，首次启动为中文；工具栏的 **EN / 中** 按钮或 **设置 → 界面 → 语言** 可即时切换，选择会写入配置。
 
 **固件**
@@ -44,7 +45,7 @@ pio run
 pio run -t upload
 ```
 
-### 2. 客户端
+### 2. 桌面端客户端（Windows）
 
 需要 Windows 10/11 与 [Rust](https://rustup.rs/)。`Client/rust-toolchain.toml` 固定使用 Rust 1.100.1，首次构建时 rustup 会自动安装。
 
@@ -57,7 +58,26 @@ cargo run --release -p kvm-desktop
 
 不想装 Rust 的话，可以直接从 [Releases](../../releases) 下载打包好的 `usb-kvm-card-vX.Y.Z.exe`：单文件、免安装、无需管理员权限；它没有代码签名，首次运行可能出现 SmartScreen 提示，选择「仍要运行」即可。
 
-### 3. MS2109 采集芯片固件
+### 3. 网页端客户端（跨平台免安装：Windows / macOS / Linux / ChromeOS）
+
+网页端为纯静态 WebAssembly 应用，复用 `kvm-core` 与 `kvm-ui`，通过 **WebHID + WebGL2 零拷贝视频 + Web Audio** 直接访问硬件，无需安装驱动或后台服务（支持安装为 PWA 独立窗口）。
+
+- **浏览器要求**：桌面版 Chromium 内核浏览器（Chrome / Edge / Brave / Opera）；需在安全上下文（`https://` 或 `http://localhost` / `http://127.0.0.1`）下打开（Firefox / Safari 暂不支持 WebHID）。
+- **在线版（GitHub Pages）**：直接打开 https://dangyangsama.github.io/USB-KVM-Card/ 即可使用（首次连接在右侧卡片点击「选择并连接 KVM 设备」授权 `413D:2107`）。
+- **离线静态包**：从 [Releases](../../releases) 下载 `usb-kvm-card-web-vX.Y.Z.zip`，解压后在目录内启动本地静态服务（切勿直接双击 `file://` 打开）：
+  ```bash
+  python3 -m http.server 8080 --bind 127.0.0.1
+  # 或使用 Node.js：
+  npx serve -l 8080 .
+  ```
+  然后用 Chrome / Edge 访问 `http://127.0.0.1:8080`。
+- **本地开发构建**：安装 [Trunk](https://trunkrs.dev/) 后运行：
+  ```bash
+  cd Client/crates/kvm-web
+  trunk serve
+  ```
+
+### 4. MS2109 采集芯片固件
 
 `MS2109/ms2109-pro.bin` 是烧录给 MS2109 HDMI 采集芯片的 2 KB EEPROM 固件，来自 [matiaspl/ms2109-pro](https://github.com/matiaspl/ms2109-pro) 的 commit [`01307307acbf5ee5aa6a49ae6ad1de27dfd1b817`](https://github.com/matiaspl/ms2109-pro/commit/01307307acbf5ee5aa6a49ae6ad1de27dfd1b817)。
 
@@ -65,8 +85,8 @@ cargo run --release -p kvm-desktop
 
 1. 目标机 HDMI 输出接入 USB 采集卡，采集卡接入本机。
 2. CH582F 的控制端 USB 接入本机，被控端 USB 接入目标机。
-3. 启动客户端，在左上角选择采集设备；连接成功后点击 **开始控制**（Start control）。
-4. 移动鼠标、输入键盘即可操作目标机；按 `F12`（可在设置中修改）退出控制。
+3. 启动客户端（网页端首次需点击「选择并连接 KVM 设备」完成 WebHID 授权），在左上角选择采集设备；连接成功后点击 **开始控制**（Start control）。
+4. 移动鼠标、输入键盘即可操作目标机；按 `F12`（可在设置中修改）退出控制。网页端建议切换全屏以启用 `Keyboard Lock` 锁定系统快捷键，并可点击工具栏扬声器图标一键开启/静音采集卡音频监听。
 5. 目标机进入 BIOS/UEFI 时，固件会上报 `SET_PROTOCOL(0)`，`Auto` 模式自动切换为相对指针并锁定本机光标；按 `F12` 释放。桌面环境下自动回到绝对坐标。
 6. 快捷键、文本发送与 USB 切换位于右侧面板和 **控制**（Controls）菜单；鼠标模式与受控侧拓扑在右侧 **鼠标**（Mouse）行和设置对话框中调整。
 7. 切换界面语言：点击右上角 **EN**（英文）或 **中**（中文）按钮，或在 **设置 → 界面 → 语言** 中选择；默认中文。
@@ -81,9 +101,10 @@ cargo run --release -p kvm-desktop
 ├── Client/                    Rust workspace
 │   ├── crates/kvm-core/       协议、键鼠状态机、几何与配置（无 UI/OS 依赖）
 │   ├── crates/kvm-ui/         egui 界面与交互
-│   └── crates/kvm-desktop/    Windows 入口：HID、视频采集、配置持久化
+│   ├── crates/kvm-desktop/    Windows 桌面入口：hidapi、Media Foundation 采集、本地持久化
+│   └── crates/kvm-web/        浏览器 WebAssembly 入口：WebHID、WebGL2 零拷贝视频、音频监听、PWA
 ├── MS2109/                    MS2109 采集芯片 EEPROM 固件（ms2109-pro.bin）
-└── .github/workflows/         Windows CI（client.yml）与打 tag 发版（release.yml）
+└── .github/workflows/         CI（client.yml）、GitHub Pages（web-pages.yml）与打 tag 发版（release.yml）
 ```
 
 ## 协议与硬件
@@ -122,13 +143,13 @@ cargo run --release -p kvm-desktop
 
 ## 配置
 
-客户端配置保存在：
+桌面端配置保存在：
 
 ```text
 %APPDATA%\USB-KVM-Card\config.json
 ```
 
-若文件无法解析，客户端会保留备份并使用默认配置。设置对话框中可导入 / 导出 JSON。
+网页端配置保存在浏览器的 `localStorage`（`usb-kvm-card.config`）。若配置无法解析或版本高于当前客户端，两端都会自动保留备份并使用默认配置。设置对话框中可导入 / 导出 JSON，桌面版与网页版 `config.json` 完全互通。
 
 界面语言保存在 `interface.language`，取值为 `"chinese"`（默认）或 `"english"`。也可以直接在界面中切换，无需手动编辑 JSON。
 
@@ -149,23 +170,30 @@ cd Client
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo check -p kvm-core -p kvm-ui --target wasm32-unknown-unknown
+cargo check -p kvm-core -p kvm-ui -p kvm-web --target wasm32-unknown-unknown
+cargo clippy -p kvm-web --target wasm32-unknown-unknown -- -D warnings
+```
+
+网页端本地调试（`Client/crates/kvm-web`）：
+
+```bash
+trunk serve
 ```
 
 ## 发版
 
-推一个与 `Client/Cargo.toml` 中 workspace 版本一致的 tag，`release.yml` 会编译 release 版 exe 并挂到对应的 Release 上：
+推一个与 `Client/Cargo.toml` 中 workspace 版本一致的 tag，`release.yml` 会同时编译 Windows release 版 exe 与跨平台网页端离线静态压缩包并挂到对应的 Release 上（同时 `web-pages.yml` 会更新 GitHub Pages 在线版）：
 
 ```bash
-git tag v1.2.0       # 必须等于 Client/Cargo.toml 的版本号
-git push origin v1.2.0
+git tag v2.1.0       # 必须等于 Client/Cargo.toml 的版本号
+git push origin v2.1.0
 ```
 
-tag 与版本号不一致时工作流会在上传前失败；`v1.2.0-beta.1` 这类带 `-` 的 tag 会发布为 pre-release。产物是 `usb-kvm-card-vX.Y.Z.exe`，未签名。
+tag 与版本号不一致时工作流会在上传前失败；`v2.2.0-beta.1` 这类带 `-` 的 tag 会发布为 pre-release。产物包括 `usb-kvm-card-vX.Y.Z.exe`（未签名）与 `usb-kvm-card-web-vX.Y.Z.zip`。
 
 ## 说明
 
-- 客户端目前仅支持 Windows（HID 与 Media Foundation 采集）。
+- 桌面客户端（`kvm-desktop`）支持 Windows（HID 与 Media Foundation 采集）；网页端（`kvm-web`）支持 Windows / macOS / Linux / ChromeOS 上的桌面版 Chromium 浏览器（Chrome / Edge / Brave / Opera）。
 - 采集卡需被系统识别为标准 UVC 设备；可用的分辨率与帧率取决于采集卡。
 - 文本输入按 US-QWERTY 布局发送，不受支持的字符会在发送前提示。
 - Windows 按 `VID + PID + bcdDevice` 缓存复合设备布局；固件会随受控侧拓扑递增 `bcdDevice`（Dual `0x0200` / BootOnly `0x0201` / AbsOnly `0x0202`），无需手动删除设备。

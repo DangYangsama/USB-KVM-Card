@@ -1,5 +1,6 @@
 # Rust build output
 /target/
+/crates/kvm-web/dist/
 
 # Editor and tooling state
 /.vs/

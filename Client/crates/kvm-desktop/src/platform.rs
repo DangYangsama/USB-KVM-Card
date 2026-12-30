@@ -284,7 +284,9 @@ impl Drop for ImportGuard {
 impl PlatformBackend for DesktopBackend {
     fn send(&mut self, command: PlatformCommand) {
         match command {
-            PlatformCommand::ConnectHid => self.queue_hid(HidCommand::Open),
+            PlatformCommand::ConnectHid | PlatformCommand::ConnectHidInteractive => {
+                self.queue_hid(HidCommand::Open)
+            }
             PlatformCommand::DisconnectHid => self.queue_hid(HidCommand::Close),
             PlatformCommand::SendPayloads(payloads) => {
                 for payload in payloads {
@@ -381,6 +383,12 @@ impl PlatformBackend for DesktopBackend {
             }
             PlatformCommand::OpenSystemTool(tool) => tools::launch(tool, &self.bus),
             PlatformCommand::SetKeyboardCapture(enable) => self.set_keyboard_capture(enable),
+            // Fullscreen and cursor grab are handled by eframe ViewportCommand on native desktop;
+            // capture audio monitoring is currently web-only.
+            PlatformCommand::RefreshAudioDevices
+            | PlatformCommand::SetAudioMonitor { .. }
+            | PlatformCommand::SetFullscreen(_)
+            | PlatformCommand::SetCursorLock(_) => {}
             PlatformCommand::Shutdown => self.shutdown_services(),
         }
     }

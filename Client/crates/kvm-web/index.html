@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#101419" />
+  <meta name="description" content="USB KVM Card browser client (WebHID + WebGL2 UVC capture + audio monitoring)" />
+  <title>USB KVM Card</title>
+
+  <link rel="icon" type="image/png" href="./assets/icon-192.png" />
+  <link rel="apple-touch-icon" href="./assets/icon-192.png" />
+  <link rel="manifest" href="./manifest.json" />
+
+  <link data-trunk rel="rust" data-bin="kvm-web" data-wasm-opt="z" />
+  <link data-trunk rel="copy-dir" href="assets" />
+  <link data-trunk rel="copy-file" href="manifest.json" />
+  <link data-trunk rel="copy-file" href="sw.js" />
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0B0E12;
+      color: #E9EDF3;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    #kvm-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      outline: none;
+    }
+
+    #kvm-loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: #0B0E12;
+      z-index: 20;
+      transition: opacity 0.2s ease;
+    }
+
+    #kvm-loading.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .kvm-spinner {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 3px solid #252C36;
+      border-top-color: #4C8DFF;
+      animation: kvm-spin 0.8s linear infinite;
+    }
+
+    @keyframes kvm-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .kvm-loading-title {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    .kvm-loading-sub {
+      font-size: 12.5px;
+      color: #8C96A6;
+    }
+
+    #kvm-compat-banner {
+      display: none;
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: 680px;
+      width: calc(100% - 32px);
+      padding: 12px 16px;
+      border-radius: 10px;
+      border: 1px solid rgba(240, 179, 76, 0.55);
+      background: rgba(21, 26, 33, 0.96);
+      color: #F0B34C;
+      font-size: 13px;
+      line-height: 1.5;
+      z-index: 30;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+
+    #kvm-compat-banner.visible {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    #kvm-compat-banner button {
+      flex-shrink: 0;
+      border: 1px solid rgba(240, 179, 76, 0.45);
+      background: transparent;
+      color: #E9EDF3;
+      border-radius: 6px;
+      padding: 3px 9px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div id="kvm-loading">
+    <div class="kvm-spinner"></div>
+    <div class="kvm-loading-title">USB KVM Card</div>
+    <div class="kvm-loading-sub" id="kvm-loading-status">正在加载 WebAssembly 客户端 / Loading WebAssembly client…</div>
+  </div>
+
+  <div id="kvm-compat-banner" role="alert">
+    <div id="kvm-compat-text"></div>
+    <button type="button" id="kvm-compat-close">✕</button>
+  </div>
+
+  <canvas id="kvm-canvas"></canvas>
+
+  <script>
+    (function () {
+      var banner = document.getElementById("kvm-compat-banner");
+      var text = document.getElementById("kvm-compat-text");
+      var closeBtn = document.getElementById("kvm-compat-close");
+      closeBtn.addEventListener("click", function () {
+        banner.classList.remove("visible");
+      });
+
+      var warnings = [];
+      if (!window.isSecureContext) {
+        warnings.push(
+          "当前不是安全上下文（需要 HTTPS 或 http://localhost），浏览器会禁用 WebHID 与采集卡权限。 / Not a secure context (HTTPS or localhost required for WebHID and capture devices)."
+        );
+      } else if (!("hid" in navigator)) {
+        warnings.push(
+          "当前浏览器不支持 WebHID API，键盘鼠标控制不可用；请使用桌面版 Chrome / Edge / Brave / Opera。 / WebHID is not supported in this browser; please use desktop Chrome, Edge, Brave, or Opera."
+        );
+      }
+
+      if (warnings.length > 0) {
+        text.textContent = warnings.join(" ");
+        banner.classList.add("visible");
+      }
+
+      // Register offline Service Worker on secure origins.
+      if ("serviceWorker" in navigator && window.isSecureContext) {
+        window.addEventListener("load", function () {
+          navigator.serviceWorker.register("./sw.js").catch(function () {});
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

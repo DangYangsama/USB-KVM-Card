@@ -223,6 +223,26 @@ impl Default for ControlPrefs {
     }
 }
 
+pub const AUDIO_VOLUME_DEFAULT: f32 = 1.0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioPrefs {
+    /// Preferred capture audio device name; `None` auto-pairs with the active video device.
+    pub device_name: Option<String>,
+    /// Monitoring gain in `0.0..=1.0`; monitoring itself always starts muted on launch.
+    pub volume: f32,
+}
+
+impl Default for AudioPrefs {
+    fn default() -> Self {
+        Self {
+            device_name: None,
+            volume: AUDIO_VOLUME_DEFAULT,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InterfacePrefs {
     pub theme: ThemePref,
@@ -249,6 +269,8 @@ pub struct Config {
     #[serde(default)]
     pub video: VideoPrefs,
     #[serde(default)]
+    pub audio: AudioPrefs,
+    #[serde(default)]
     pub control: ControlPrefs,
     #[serde(default)]
     pub interface: InterfacePrefs,
@@ -261,6 +283,7 @@ impl Default for Config {
         Self {
             schema_version: SCHEMA_VERSION,
             video: VideoPrefs::default(),
+            audio: AudioPrefs::default(),
             control: ControlPrefs::default(),
             interface: InterfacePrefs::default(),
             presets: default_presets(),
@@ -297,6 +320,11 @@ impl Config {
         if self.video.width > 16384 || self.video.height > 16384 || self.video.fps > 1000 {
             return Err(ConfigError::Invalid(
                 "video mode is out of the supported range".to_string(),
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.audio.volume) {
+            return Err(ConfigError::Invalid(
+                "audio volume must be between 0.0 and 1.0".to_string(),
             ));
         }
         if !(PANEL_WIDTH_MIN..=PANEL_WIDTH_MAX).contains(&self.interface.panel_width) {
@@ -554,6 +582,25 @@ mod tests {
         config.interface.panel_width = PANEL_WIDTH_MIN - 0.5;
         assert!(matches!(config.validate(), Err(ConfigError::Invalid(_))));
         config.interface.panel_width = PANEL_WIDTH_MAX + 0.5;
+        assert!(matches!(config.validate(), Err(ConfigError::Invalid(_))));
+    }
+
+    #[test]
+    fn audio_prefs_default_for_legacy_configs_and_validate_volume() {
+        let legacy = r#"{"schema_version":1}"#;
+        let parsed = Config::from_json(legacy).expect("legacy config without audio");
+        assert_eq!(parsed.audio, AudioPrefs::default());
+
+        let mut config = Config::default();
+        config.audio.volume = 0.0;
+        assert!(config.validate().is_ok());
+        config.audio.volume = 1.0;
+        assert!(config.validate().is_ok());
+        config.audio.volume = -0.1;
+        assert!(matches!(config.validate(), Err(ConfigError::Invalid(_))));
+        config.audio.volume = 1.1;
+        assert!(matches!(config.validate(), Err(ConfigError::Invalid(_))));
+        config.audio.volume = f32::NAN;
         assert!(matches!(config.validate(), Err(ConfigError::Invalid(_))));
     }
 }

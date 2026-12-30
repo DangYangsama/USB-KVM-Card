@@ -6,7 +6,37 @@ use egui::Key;
 use kvm_core::config::{Config, MigrationReport, VideoFormatPref};
 use kvm_core::{Payload, Reply, ReplyKind, SendPlan, UsbSwitchMode};
 
-use crate::state::{Tone, VideoDevice, VideoInfo, VideoMode};
+use crate::state::{AudioDevice, Tone, VideoDevice, VideoInfo, VideoMode};
+
+/// Feature flags describing what the host platform shell supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlatformCapabilities {
+    /// Can launch local OS helper applications (Notepad, Calculator, etc.).
+    pub local_tools: bool,
+    /// Supports programmatic window resizing (1:1 video fit and initial screen fit).
+    pub window_resize: bool,
+    /// Exposes UVC pixel format selection (MJPEG/YUYV/NV12).
+    pub video_format_selection: bool,
+    /// Requires a user gesture (device chooser) to authorize HID access.
+    pub hid_user_gesture: bool,
+    /// Supports locking system shortcuts while in fullscreen control (Web Keyboard Lock API).
+    pub keyboard_lock_in_fullscreen: bool,
+    /// Supports capture-card USB audio monitoring and toolbar mute toggle.
+    pub audio_monitoring: bool,
+}
+
+impl Default for PlatformCapabilities {
+    fn default() -> Self {
+        Self {
+            local_tools: true,
+            window_resize: true,
+            video_format_selection: true,
+            hid_user_gesture: false,
+            keyboard_lock_in_fullscreen: false,
+            audio_monitoring: false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemTool {
@@ -36,8 +66,10 @@ impl SystemTool {
 
 #[derive(Debug, Clone)]
 pub enum PlatformCommand {
-    /// Open the control interface (VID/PID/usage page are fixed by the firmware).
+    /// Open the control interface silently (VID/PID/usage page are fixed by the firmware).
     ConnectHid,
+    /// Open the control interface inside a user gesture (may show a browser WebHID chooser).
+    ConnectHidInteractive,
     DisconnectHid,
     /// Send these reports, in order, without waiting for an acknowledgement.
     SendPayloads(Vec<Payload>),
@@ -62,6 +94,14 @@ pub enum PlatformCommand {
         format: VideoFormatPref,
     },
     DisconnectVideo,
+    /// Enumerate capture audio input devices.
+    RefreshAudioDevices,
+    /// Enable or disable capture audio monitoring, optionally choosing a device and gain (`0.0..=1.0`).
+    SetAudioMonitor {
+        enabled: bool,
+        device_index: Option<u32>,
+        volume: f32,
+    },
     /// Play a timed sequence on the HID writer thread.
     RunPlan(Box<SendPlan>),
     /// Abandon the running plan and release keys.
@@ -77,6 +117,10 @@ pub enum PlatformCommand {
     OpenSystemTool(SystemTool),
     /// Hook or release the local keyboard so system shortcuts cannot escape while controlling.
     SetKeyboardCapture(bool),
+    /// Enter or exit fullscreen via the platform shell (e.g. DOM Fullscreen API).
+    SetFullscreen(bool),
+    /// Lock or unlock the local pointer for relative mouse mode (e.g. DOM Pointer Lock API).
+    SetCursorLock(bool),
     /// Release everything and stop the worker threads.
     Shutdown,
 }
@@ -122,6 +166,14 @@ pub enum PlatformEvent {
         state: kvm_core::LinkState,
         info: Option<VideoInfo>,
     },
+    /// New audio input device list; replaces the previous one.
+    AudioDevices(Vec<AudioDevice>),
+    /// Audio monitoring state changed.
+    AudioChanged {
+        active: bool,
+        device: Option<String>,
+        error: Option<String>,
+    },
     HidChanged(kvm_core::LinkState),
     Reply(Reply),
     /// A pending query timed out or was rejected.
@@ -144,6 +196,10 @@ pub enum PlatformEvent {
     ConfigSaved(Result<(), String>),
     Screenshot(Result<String, String>),
     Clipboard(Option<String>),
+    /// Shell fullscreen state changed (e.g. DOM `fullscreenchange`).
+    FullscreenChanged(bool),
+    /// Shell pointer-lock state changed (e.g. DOM `pointerlockchange` or `pointerlockerror`).
+    CursorLockChanged(bool),
     /// Free-form message, shown as a toast.
     Notice {
         tone: Tone,
@@ -161,13 +217,31 @@ pub struct VideoFrame {
     pub sequence: u64,
 }
 
-/// A platform implementation: desktop today, WebHID/getUserMedia later.
+/// One GPU-resident frame already registered as an `egui::TextureId` (zero-copy WebGL2 video).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalVideoFrame {
+    pub texture_id: egui::TextureId,
+    pub width: u32,
+    pub height: u32,
+    /// Monotonic counter so the UI only counts newly decoded frames in FPS stats.
+    pub sequence: u64,
+}
+
+/// A platform implementation: desktop today, WebHID/getUserMedia on Web.
 pub trait PlatformBackend {
+    /// Platform capabilities; defaults match the Windows desktop shell.
+    fn capabilities(&self) -> PlatformCapabilities {
+        PlatformCapabilities::default()
+    }
     /// Queue a command. Must not block the UI thread.
     fn send(&mut self, command: PlatformCommand);
     fn poll_events(&mut self) -> Vec<PlatformEvent>;
-    /// Take the newest decoded frame, replacing any older unconsumed one.
+    /// Take the newest decoded CPU frame, replacing any older unconsumed one.
     fn take_frame(&mut self) -> Option<VideoFrame>;
+    /// Take the newest GPU-resident external frame (zero-copy texture).
+    fn take_external_frame(&mut self) -> Option<ExternalVideoFrame> {
+        None
+    }
     /// Keys the platform hook suppressed since the last call, in press order.
     fn take_captured_keys(&mut self) -> Vec<CapturedKey> {
         Vec::new()
@@ -181,9 +255,11 @@ pub trait PlatformBackend {
 /// Backend used by tests and by the `--no-device` smoke run.
 #[derive(Debug, Default)]
 pub struct NullBackend {
+    pub capabilities: PlatformCapabilities,
     pub commands: Vec<PlatformCommand>,
     pub events: Vec<PlatformEvent>,
     pub frame: Option<VideoFrame>,
+    pub external_frame: Option<ExternalVideoFrame>,
     pub captured: Vec<CapturedKey>,
     /// Test hook: extra `take_frame` copies of `frame`, proving one repaint uploads one frame.
     pub repeat_frames: usize,
@@ -194,12 +270,23 @@ impl NullBackend {
         Self::default()
     }
 
+    pub fn with_capabilities(capabilities: PlatformCapabilities) -> Self {
+        Self {
+            capabilities,
+            ..Self::default()
+        }
+    }
+
     pub fn push(&mut self, event: PlatformEvent) {
         self.events.push(event);
     }
 }
 
 impl PlatformBackend for NullBackend {
+    fn capabilities(&self) -> PlatformCapabilities {
+        self.capabilities
+    }
+
     fn send(&mut self, command: PlatformCommand) {
         self.commands.push(command);
     }
@@ -214,6 +301,10 @@ impl PlatformBackend for NullBackend {
             return self.frame.clone();
         }
         self.frame.take()
+    }
+
+    fn take_external_frame(&mut self) -> Option<ExternalVideoFrame> {
+        self.external_frame.take()
     }
 
     fn take_captured_keys(&mut self) -> Vec<CapturedKey> {

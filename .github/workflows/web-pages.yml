@@ -1,0 +1,65 @@
+name: Deploy Web Client (GitHub Pages)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Client/**"
+      - ".github/workflows/web-pages.yml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build kvm-web for GitHub Pages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned Rust toolchain
+        working-directory: Client
+        run: rustup show
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Client -> target
+          shared-key: web-pages
+
+      - name: Install Trunk
+        uses: taiki-e/install-action@trunk
+
+      - name: Build static bundle
+        working-directory: Client/crates/kvm-web
+        run: trunk build --release --public-url "/${{ github.event.repository.name }}/"
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: Client/crates/kvm-web/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -442,16 +442,24 @@ impl KvmApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    for format in VideoFormatPref::ALL {
-                                        if ui
-                                            .selectable_label(
-                                                state.draft.video.format == format,
-                                                self.t(format.label()),
-                                            )
-                                            .clicked()
-                                        {
-                                            state.draft.video.format = format;
+                                    if self.capabilities.video_format_selection {
+                                        for format in VideoFormatPref::ALL {
+                                            if ui
+                                                .selectable_label(
+                                                    state.draft.video.format == format,
+                                                    self.t(format.label()),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.draft.video.format = format;
+                                            }
                                         }
+                                    } else {
+                                        ui.label(
+                                            RichText::new(self.t("Browser negotiated"))
+                                                .font(egui::FontId::proportional(11.0))
+                                                .color(palette.text_dim),
+                                        );
                                     }
                                 },
                             );
@@ -483,6 +491,110 @@ impl KvmApp {
                                 .color(palette.text_muted),
                         );
                     });
+
+                if self.capabilities.audio_monitoring {
+                    ui.add_space(10.0);
+                    let audio_status = if self.audio_state.active {
+                        self.t("Monitoring")
+                    } else {
+                        self.t("Muted")
+                    };
+                    widgets::section_heading(ui, &theme, self.t("Audio"), Some(audio_status));
+                    let audio_devices = self.audio_devices.clone();
+                    egui::Frame::NONE
+                        .fill(palette.surface)
+                        .stroke(egui::Stroke::new(1.0, palette.border_soft))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(self.t("Audio device")).color(palette.text_muted),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let current =
+                                            state.draft.audio.device_name.clone().unwrap_or_else(
+                                                || self.t("Auto (match capture card)").to_string(),
+                                            );
+                                        egui::ComboBox::from_id_salt("settings-audio-device")
+                                            .selected_text(
+                                                RichText::new(current).color(palette.text),
+                                            )
+                                            .width(268.0)
+                                            .show_ui(ui, |ui| {
+                                                if ui
+                                                    .selectable_label(
+                                                        state.draft.audio.device_name.is_none(),
+                                                        self.t("Auto (match capture card)"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    state.draft.audio.device_name = None;
+                                                }
+                                                for device in &audio_devices {
+                                                    let selected =
+                                                        state.draft.audio.device_name.as_deref()
+                                                            == Some(device.name.as_str());
+                                                    if ui
+                                                        .selectable_label(selected, &device.name)
+                                                        .clicked()
+                                                    {
+                                                        state.draft.audio.device_name =
+                                                            Some(device.name.clone());
+                                                    }
+                                                }
+                                                if audio_devices.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(
+                                                            self.t("No audio input device found"),
+                                                        )
+                                                        .color(palette.text_dim),
+                                                    );
+                                                }
+                                            });
+                                    },
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(self.t("Monitoring volume"))
+                                        .color(palette.text_muted),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let mut percent =
+                                            (state.draft.audio.volume * 100.0).round();
+                                        if ui
+                                            .add(
+                                                egui::Slider::new(&mut percent, 0.0..=100.0)
+                                                    .suffix("%")
+                                                    .fixed_decimals(0),
+                                            )
+                                            .changed()
+                                        {
+                                            state.draft.audio.volume =
+                                                (percent / 100.0).clamp(0.0, 1.0);
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    self.t(
+                                        "Capture audio starts muted by default. Use the toolbar \
+                                     speaker button to listen.",
+                                    ),
+                                )
+                                .font(egui::FontId::proportional(10.5))
+                                .color(palette.text_dim),
+                            );
+                        });
+                }
 
                 ui.add_space(10.0);
 
@@ -958,6 +1070,7 @@ impl KvmApp {
             || old.video.format != draft.video.format
             || old.video.device_name != draft.video.device_name
             || old.video.device_index != draft.video.device_index;
+        let audio_changed = old.audio != draft.audio;
         self.config = draft;
         self.apply_theme(ctx);
         // The user chose these values, so they may replace a config that failed to parse at startup.
@@ -966,6 +1079,9 @@ impl KvmApp {
             if let Some(device) = self.preferred_device() {
                 self.connect_video(device);
             }
+        }
+        if audio_changed {
+            self.sync_audio_settings();
         }
         self.notify(Tone::Success, self.t("Settings applied"));
     }

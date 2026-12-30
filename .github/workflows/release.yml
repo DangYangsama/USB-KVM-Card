@@ -3,8 +3,8 @@ name: Release
 # Publishing a release is a deliberate act: push a tag such as
 # `git tag v1.1.0 && git push origin v1.1.0`.
 #
-# `Client CI` keeps doing the ordinary push/PR checks; this workflow only turns
-# an already-checked commit into a downloadable executable.
+# `Client CI` keeps doing the ordinary push/PR checks; this workflow turns
+# an already-checked commit into downloadable desktop and web artifacts.
 on:
   push:
     tags:
@@ -71,4 +71,80 @@ jobs:
           files: Client/usb-kvm-card-${{ github.ref_name }}.exe
           generate_release_notes: true
           # `v1.2.0-beta.1` style tags publish as pre-releases.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+  web-zip:
+    name: Web client offline static bundle
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Client
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned Rust toolchain
+        run: rustup show
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Client -> target
+          shared-key: web-release
+
+      - name: Check the tag against the workspace version
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          declared="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "${declared}" != "${tag#v}" ]; then
+            echo "tag ${tag} does not match Client/Cargo.toml version ${declared}" >&2
+            exit 1
+          fi
+
+      - name: Verify locked wasm dependencies
+        run: cargo check --release --locked -p kvm-web --target wasm32-unknown-unknown
+
+      - name: Install Trunk
+        uses: taiki-e/install-action@trunk
+
+      - name: Build static web bundle (relative paths)
+        working-directory: Client/crates/kvm-web
+        run: trunk build --release --public-url ./
+
+      - name: Package offline web zip
+        working-directory: Client/crates/kvm-web
+        run: |
+          cat <<'EOF' > dist/README-WEB.txt
+          USB KVM Card - Offline Web Client
+          ==================================
+
+          Browser requirement:
+            Desktop Chromium-based browser (Chrome / Edge / Brave / Opera) with WebHID support.
+
+          Important (Secure Context):
+            Do NOT open index.html directly via file://. WebHID and capture permissions require
+            either HTTPS or http://localhost / http://127.0.0.1.
+
+          Quick start (run inside this folder):
+            Option 1 (Python 3):
+              python3 -m http.server 8080 --bind 127.0.0.1
+              Then open http://127.0.0.1:8080 in Chrome or Edge.
+
+            Option 2 (Node.js):
+              npx serve -l 8080 .
+              Then open http://localhost:8080 in Chrome or Edge.
+
+          中文说明：
+            请使用桌面版 Chrome / Edge / Brave / Opera 浏览器打开。
+            由于浏览器安全限制（WebHID 与采集卡权限需要 HTTPS 或 localhost），请勿直接双击
+            file:// 打开 index.html，而是先在本目录启动本地静态服务：
+              python3 -m http.server 8080 --bind 127.0.0.1
+            然后访问 http://127.0.0.1:8080 即可免安装使用。
+          EOF
+          (cd dist && zip -r "../../../usb-kvm-card-web-${GITHUB_REF_NAME}.zip" .)
+
+      - name: Attach the web bundle to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Client/usb-kvm-card-web-${{ github.ref_name }}.zip
+          generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

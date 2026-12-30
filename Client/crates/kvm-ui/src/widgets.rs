@@ -27,6 +27,8 @@ pub enum Icon {
     Settings,
     Usb,
     Text,
+    VolumeOn,
+    VolumeOff,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -173,6 +175,34 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::Text => {
             line(&[(0.2, 0.24), (0.8, 0.24)]);
             line(&[(0.5, 0.24), (0.5, 0.8)]);
+        }
+        Icon::VolumeOn => {
+            // Speaker cone on the left + two sound waves on the right.
+            line(&[
+                (0.14, 0.4),
+                (0.32, 0.4),
+                (0.52, 0.22),
+                (0.52, 0.78),
+                (0.32, 0.6),
+                (0.14, 0.6),
+                (0.14, 0.4),
+            ]);
+            line(&[(0.66, 0.38), (0.72, 0.5), (0.66, 0.62)]);
+            line(&[(0.78, 0.26), (0.88, 0.5), (0.78, 0.74)]);
+        }
+        Icon::VolumeOff => {
+            // Speaker cone + mute cross on the right.
+            line(&[
+                (0.14, 0.4),
+                (0.32, 0.4),
+                (0.52, 0.22),
+                (0.52, 0.78),
+                (0.32, 0.6),
+                (0.14, 0.6),
+                (0.14, 0.4),
+            ]);
+            line(&[(0.66, 0.36), (0.88, 0.64)]);
+            line(&[(0.88, 0.36), (0.66, 0.64)]);
         }
     }
 }

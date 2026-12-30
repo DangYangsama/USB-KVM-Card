@@ -1,0 +1,82 @@
+[package]
+name = "kvm-web"
+description = "WebAssembly browser client for the USB KVM Card (WebHID + WebGL2 zero-copy video)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "kvm-web"
+path = "src/main.rs"
+
+[dependencies]
+kvm-core = { workspace = true }
+kvm-ui = { workspace = true }
+egui = { workspace = true, features = ["default_fonts"] }
+log = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "default_fonts",
+    "glow",
+] }
+glow = "0.17"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-time = "1.1"
+web-sys = { version = "0.3", features = [
+    "AudioContext",
+    "AudioContextState",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioParam",
+    "Blob",
+    "BlobPropertyBag",
+    "CanvasRenderingContext2d",
+    "Clipboard",
+    "Document",
+    "DomException",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "FileReader",
+    "GainNode",
+    "Hid",
+    "HidCollectionInfo",
+    "HidConnectionEvent",
+    "HidDevice",
+    "HidDeviceFilter",
+    "HidDeviceRequestOptions",
+    "HidInputReportEvent",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlVideoElement",
+    "KeyboardEvent",
+    "MediaDeviceInfo",
+    "MediaDeviceKind",
+    "MediaDevices",
+    "MediaStream",
+    "MediaStreamAudioSourceNode",
+    "MediaStreamConstraints",
+    "MediaStreamTrack",
+    "MouseEvent",
+    "Navigator",
+    "PageTransitionEvent",
+    "Permissions",
+    "PermissionStatus",
+    "PointerEvent",
+    "Response",
+    "Storage",
+    "Url",
+    "VisibilityState",
+    "WebGl2RenderingContext",
+    "WebGlTexture",
+    "Window",
+] }

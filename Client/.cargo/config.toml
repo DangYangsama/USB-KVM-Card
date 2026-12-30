@@ -1,0 +1,4 @@
+[target.wasm32-unknown-unknown]
+# Enable web-sys unstable WebIDL bindings required for WebHID (Hid, HidDevice, HidInputReportEvent),
+# Keyboard Lock, and unadjustedMovement Pointer Lock options.
+rustflags = ["--cfg=web_sys_unstable_apis"]

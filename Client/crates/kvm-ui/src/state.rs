@@ -42,6 +42,29 @@ impl VideoDevice {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDevice {
+    /// Enumeration order index, used to select the audio input device.
+    pub index: u32,
+    pub name: String,
+}
+
+impl AudioDevice {
+    pub fn new(index: u32, name: impl Into<String>) -> Self {
+        Self {
+            index,
+            name: name.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AudioState {
+    pub active: bool,
+    pub device: Option<String>,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoMode {
     pub width: u32,

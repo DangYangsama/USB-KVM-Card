@@ -12,13 +12,16 @@ use kvm_core::{
     PhysicalKey, RelativeAccumulator, Reply, ReplyKind, SendPlan, UsbSwitchError, UsbSwitchMode,
 };
 
-use crate::commands::{PlatformBackend, PlatformCommand, PlatformEvent, TaskOutcome, VideoFrame};
+use crate::commands::{
+    ExternalVideoFrame, PlatformBackend, PlatformCapabilities, PlatformCommand, PlatformEvent,
+    TaskOutcome, VideoFrame,
+};
 use crate::dialogs::{Dialog, ImportReportState};
 use crate::i18n::Lang;
 use crate::input;
 use crate::state::{
-    ControlPhase, FpsMeter, FrameStats, PauseReason, TaskState, Toast, Tone, UsbState, VideoDevice,
-    VideoInfo, VideoMode,
+    AudioDevice, AudioState, ControlPhase, FpsMeter, FrameStats, PauseReason, TaskState, Toast,
+    Tone, UsbState, VideoDevice, VideoInfo, VideoMode,
 };
 use crate::theme::{self, Theme};
 
@@ -43,9 +46,24 @@ const USB_POLL_INTERVAL: f64 = 2.0;
 const USB_COOLDOWN_REFRESH: f64 = 0.4;
 const USB_RETRY_DELAYS: [f64; 3] = [1.0, 2.0, 5.0];
 
+pub(crate) enum VideoTexture {
+    Cpu(TextureHandle),
+    External(egui::TextureId),
+}
+
+impl VideoTexture {
+    pub(crate) fn id(&self) -> egui::TextureId {
+        match self {
+            Self::Cpu(handle) => handle.id(),
+            Self::External(id) => *id,
+        }
+    }
+}
+
 pub struct KvmApp {
     pub(crate) config: Config,
     backend: Box<dyn PlatformBackend>,
+    pub(crate) capabilities: PlatformCapabilities,
     pub(crate) theme: Theme,
     /// Fonts installed on the first frame; the shell supplies them so this crate stays I/O free.
     fonts: FontDefinitions,
@@ -61,9 +79,15 @@ pub struct KvmApp {
     pub(crate) video_modes_pending: bool,
     pub(crate) video_state: LinkState,
     pub(crate) video_info: Option<VideoInfo>,
-    pub(crate) texture: Option<TextureHandle>,
+    pub(crate) texture: Option<VideoTexture>,
+    last_external_sequence: u64,
     pub(crate) frame: FrameStats,
     fps: FpsMeter,
+
+    // Audio
+    pub(crate) audio_devices: Vec<AudioDevice>,
+    pub(crate) audio_state: AudioState,
+    pub(crate) audio_requested: bool,
 
     // HID
     pub(crate) hid_state: LinkState,
@@ -101,6 +125,8 @@ pub struct KvmApp {
     mouse_mode_applied: Option<MouseMode>,
     mouse_mode_changed: bool,
     cursor_captured: bool,
+    /// True on Web when pointer lock was rejected/released while relative mode is still active.
+    pub(crate) cursor_lock_needs_gesture: bool,
     /// Modifier bits held via physical key events; wins over egui's side-agnostic snapshot.
     physical_modifiers: u8,
     pub(crate) control_enabled: bool,
@@ -129,9 +155,11 @@ pub struct KvmApp {
 impl KvmApp {
     pub fn new(config: Config, backend: Box<dyn PlatformBackend>) -> Self {
         let theme = Theme::new(config.interface.theme);
+        let capabilities = backend.capabilities();
         Self {
             config,
             backend,
+            capabilities,
             theme,
             fonts: theme::default_fonts(),
             theme_installed: false,
@@ -143,8 +171,12 @@ impl KvmApp {
             video_state: LinkState::Disconnected,
             video_info: None,
             texture: None,
+            last_external_sequence: 0,
             frame: FrameStats::default(),
             fps: FpsMeter::default(),
+            audio_devices: Vec::new(),
+            audio_state: AudioState::default(),
+            audio_requested: false,
             hid_state: LinkState::Disconnected,
             usb: UsbState::default(),
             led: None,
@@ -175,6 +207,7 @@ impl KvmApp {
             mouse_mode_applied: None,
             mouse_mode_changed: false,
             cursor_captured: false,
+            cursor_lock_needs_gesture: false,
             physical_modifiers: 0,
             control_enabled: false,
             control: ControlPhase::Off,
@@ -222,6 +255,14 @@ impl KvmApp {
     /// Called once when the window closes: release everything, then stop workers.
     pub fn shutdown(&mut self) {
         self.sync_keyboard_capture(false);
+        if self.audio_requested || self.audio_state.active {
+            self.audio_requested = false;
+            self.backend.send(PlatformCommand::SetAudioMonitor {
+                enabled: false,
+                device_index: None,
+                volume: self.config.audio.volume,
+            });
+        }
         self.keyboard.release_all();
         self.mouse.release_all();
         self.relative_buttons = 0;
@@ -237,6 +278,9 @@ impl KvmApp {
 
     pub fn start(&mut self) {
         self.backend.send(PlatformCommand::RefreshVideoDevices);
+        if self.capabilities.audio_monitoring {
+            self.backend.send(PlatformCommand::RefreshAudioDevices);
+        }
         self.backend.send(PlatformCommand::ConnectHid);
         if self.config.video.autoconnect {
             if let Some(device) = self.preferred_device() {
@@ -463,6 +507,7 @@ impl KvmApp {
                                 })
                                 .unwrap_or_else(|| self.t("connected").to_string());
                             self.video_info = info;
+                            self.last_external_sequence = 0;
                             self.fps.reset();
                             self.frame = FrameStats::default();
                             if self.config.control.start_control_on_connect {
@@ -474,12 +519,14 @@ impl KvmApp {
                         LinkState::Failed(message) => {
                             self.video_info = None;
                             self.texture = None;
+                            self.last_external_sequence = 0;
                             self.toast(Tone::Danger, self.lang().video_line(message));
                         }
                         _ => {
-                            if self.video_info.is_some() {
+                            if self.video_info.is_some() || self.texture.is_some() {
                                 self.video_info = None;
                                 self.texture = None;
+                                self.last_external_sequence = 0;
                             }
                         }
                     }
@@ -804,16 +851,89 @@ impl KvmApp {
                         }
                     }
                 }
+                PlatformEvent::AudioDevices(devices) => {
+                    self.audio_devices = devices;
+                }
+                PlatformEvent::AudioChanged {
+                    active,
+                    device,
+                    error,
+                } => {
+                    let was_active = self.audio_state.active;
+                    self.audio_state = AudioState {
+                        active,
+                        device: device.clone(),
+                        error: error.clone(),
+                    };
+                    self.audio_requested = active;
+                    if let Some(message) = error {
+                        self.toast(Tone::Danger, self.lang().audio_line(&message));
+                    } else if active && !was_active {
+                        let name = device.as_deref().unwrap_or(self.t("Audio"));
+                        self.toast(Tone::Success, self.lang().audio_line(name));
+                    } else if !active && was_active {
+                        self.toast(Tone::Neutral, self.t("Audio monitoring stopped"));
+                    }
+                }
+                PlatformEvent::FullscreenChanged(fullscreen) => {
+                    self.fullscreen = fullscreen;
+                }
+                PlatformEvent::CursorLockChanged(locked) => {
+                    if locked {
+                        self.cursor_lock_needs_gesture = false;
+                    } else {
+                        if std::mem::take(&mut self.relative_buttons) != 0 {
+                            self.send_payloads(vec![kvm_core::protocol::neutral_relative_mouse()]);
+                        }
+                        self.relative.reset();
+                        if self.control.is_live() && self.relative_pointer() {
+                            self.cursor_lock_needs_gesture = true;
+                        }
+                    }
+                }
                 PlatformEvent::Notice { tone, text } => self.toast(tone, text),
             }
         }
     }
 
     fn take_frames(&mut self, ctx: &Context) {
+        // Prefer zero-copy external GPU textures when supplied by the backend (WebGL2).
+        if let Some(external) = self.backend.take_external_frame() {
+            self.apply_external_frame(external);
+            return;
+        }
         // One frame per repaint: looping re-uploaded a frame that arrived mid-upload.
         if let Some(frame) = self.backend.take_frame() {
             self.upload_frame(ctx, frame);
         }
+    }
+
+    fn apply_external_frame(&mut self, frame: ExternalVideoFrame) {
+        let ExternalVideoFrame {
+            texture_id,
+            width,
+            height,
+            sequence,
+        } = frame;
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.texture = Some(VideoTexture::External(texture_id));
+        if sequence == self.last_external_sequence && self.frame.frames > 0 {
+            return;
+        }
+        self.last_external_sequence = sequence;
+        self.frame.width = width;
+        self.frame.height = height;
+        if let Some(info) = &mut self.video_info {
+            info.actual.width = width;
+            info.actual.height = height;
+        }
+        if self.frame.frames == 0 {
+            log::info!("first external video frame displayed: {width}x{height}");
+        }
+        self.frame.frames = self.frame.frames.saturating_add(1);
+        self.frame.fps = self.fps.tick(self.now);
     }
 
     fn upload_frame(&mut self, ctx: &Context, frame: VideoFrame) {
@@ -833,11 +953,17 @@ impl KvmApp {
         }
         let image = egui::ColorImage::from_rgb([width as usize, height as usize], &rgb[..expected]);
         match &mut self.texture {
-            Some(texture) if texture.resolution() == [width as usize, height as usize] => {
+            Some(VideoTexture::Cpu(texture))
+                if texture.resolution() == [width as usize, height as usize] =>
+            {
                 texture.set(image, TextureOptions::LINEAR);
             }
             _ => {
-                self.texture = Some(ctx.load_texture("kvm-video", image, TextureOptions::LINEAR));
+                self.texture = Some(VideoTexture::Cpu(ctx.load_texture(
+                    "kvm-video",
+                    image,
+                    TextureOptions::LINEAR,
+                )));
             }
         }
         self.frame.width = width;
@@ -955,10 +1081,13 @@ impl KvmApp {
             // Locked clips the pointer to one point and still delivers raw `MouseMoved`.
             ctx.send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::Locked));
             ctx.send_viewport_cmd(ViewportCommand::CursorVisible(false));
+            self.backend.send(PlatformCommand::SetCursorLock(true));
             log::info!("relative pointer captured the local cursor");
         } else {
+            self.cursor_lock_needs_gesture = false;
             ctx.send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::None));
             ctx.send_viewport_cmd(ViewportCommand::CursorVisible(true));
+            self.backend.send(PlatformCommand::SetCursorLock(false));
             log::info!("local cursor released");
         }
     }
@@ -1198,6 +1327,9 @@ impl KvmApp {
                     };
                     move_slot = None;
                     if relative {
+                        if self.cursor_lock_needs_gesture {
+                            continue;
+                        }
                         // Every click belongs to the target while captured.
                         if !self.cursor_captured && !self.pointer_on_video(*pos) {
                             continue;
@@ -1384,6 +1516,10 @@ impl KvmApp {
         if self.window_fitted {
             return;
         }
+        if !self.capabilities.window_resize {
+            self.window_fitted = true;
+            return;
+        }
         let Some(monitor) = ctx.input(|input| input.viewport().monitor_size) else {
             return;
         };
@@ -1418,16 +1554,78 @@ impl KvmApp {
         self.video_state = LinkState::Disconnected;
         self.video_info = None;
         self.texture = None;
+        self.last_external_sequence = 0;
         self.control_enabled = false;
+        if self.audio_requested || self.audio_state.active {
+            self.set_audio_enabled(false);
+        }
     }
 
     pub(crate) fn refresh_devices(&mut self) {
         self.backend.send(PlatformCommand::RefreshVideoDevices);
+        if self.capabilities.audio_monitoring {
+            self.backend.send(PlatformCommand::RefreshAudioDevices);
+        }
+    }
+
+    pub(crate) fn refresh_audio_devices(&mut self) {
+        if self.capabilities.audio_monitoring {
+            self.backend.send(PlatformCommand::RefreshAudioDevices);
+        }
+    }
+
+    pub(crate) fn preferred_audio_device_index(&self) -> Option<u32> {
+        let name = self.config.audio.device_name.as_deref()?;
+        self.audio_devices
+            .iter()
+            .find(|device| device.name == name)
+            .map(|device| device.index)
+    }
+
+    pub(crate) fn set_audio_enabled(&mut self, enabled: bool) {
+        if !self.capabilities.audio_monitoring {
+            return;
+        }
+        self.audio_requested = enabled;
+        self.backend.send(PlatformCommand::SetAudioMonitor {
+            enabled,
+            device_index: enabled
+                .then(|| self.preferred_audio_device_index())
+                .flatten(),
+            volume: self.config.audio.volume.clamp(0.0, 1.0),
+        });
+    }
+
+    pub(crate) fn toggle_audio_monitor(&mut self) {
+        let next = !(self.audio_state.active || self.audio_requested);
+        self.set_audio_enabled(next);
+    }
+
+    pub(crate) fn select_audio_device(&mut self, device_name: Option<String>) {
+        self.config.audio.device_name = device_name;
+        self.save_config();
+        if self.audio_state.active || self.audio_requested {
+            self.set_audio_enabled(true);
+        }
+    }
+
+    pub(crate) fn sync_audio_settings(&mut self) {
+        if self.capabilities.audio_monitoring && (self.audio_state.active || self.audio_requested) {
+            self.set_audio_enabled(true);
+        }
+    }
+
+    pub(crate) fn request_cursor_lock(&mut self) {
+        self.backend.send(PlatformCommand::SetCursorLock(true));
     }
 
     pub(crate) fn reconnect_hid(&mut self) {
-        self.backend.send(PlatformCommand::DisconnectHid);
-        self.backend.send(PlatformCommand::ConnectHid);
+        if self.capabilities.hid_user_gesture {
+            self.backend.send(PlatformCommand::ConnectHidInteractive);
+        } else {
+            self.backend.send(PlatformCommand::DisconnectHid);
+            self.backend.send(PlatformCommand::ConnectHid);
+        }
         self.hid_state = LinkState::Connecting;
     }
 
@@ -1444,6 +1642,8 @@ impl KvmApp {
     pub(crate) fn toggle_fullscreen(&mut self, ctx: &Context) {
         self.fullscreen = !self.fullscreen;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
+        self.backend
+            .send(PlatformCommand::SetFullscreen(self.fullscreen));
     }
 
     /// One captured pixel per logical point; avoids fractional-scale blur.
@@ -3825,5 +4025,135 @@ mod interaction_tests {
             video_window_size(1920, 1080, None),
             Vec2::new(1964.0, 1224.0)
         );
+    }
+
+    #[test]
+    fn external_video_frames_update_texture_and_resolution_once_per_sequence() {
+        let mut harness = Harness::new();
+        harness.make_ready();
+        harness.backend().external_frame = Some(ExternalVideoFrame {
+            texture_id: egui::TextureId::User(42),
+            width: 1920,
+            height: 1080,
+            sequence: 1,
+        });
+        harness.frame(Vec::new());
+        assert_eq!(harness.app.frame.frames, 1);
+        assert_eq!(harness.app.frame.width, 1920);
+        assert_eq!(harness.app.frame.height, 1080);
+        assert_eq!(harness.app.video_info.as_ref().unwrap().actual.width, 1920);
+
+        // Same sequence must not double-count frames.
+        harness.backend().external_frame = Some(ExternalVideoFrame {
+            texture_id: egui::TextureId::User(42),
+            width: 1920,
+            height: 1080,
+            sequence: 1,
+        });
+        harness.frame(Vec::new());
+        assert_eq!(harness.app.frame.frames, 1);
+
+        // New sequence increments frame count and updates resolution dynamically.
+        harness.backend().external_frame = Some(ExternalVideoFrame {
+            texture_id: egui::TextureId::User(42),
+            width: 1024,
+            height: 768,
+            sequence: 2,
+        });
+        harness.frame(Vec::new());
+        assert_eq!(harness.app.frame.frames, 2);
+        assert_eq!(harness.app.frame.width, 1024);
+        assert_eq!(harness.app.frame.height, 768);
+        assert_eq!(harness.app.video_info.as_ref().unwrap().actual.width, 1024);
+    }
+
+    #[test]
+    fn web_capabilities_drive_interactive_hid_audio_and_dom_bridges() {
+        let web_caps = PlatformCapabilities {
+            local_tools: false,
+            window_resize: false,
+            video_format_selection: false,
+            hid_user_gesture: true,
+            keyboard_lock_in_fullscreen: true,
+            audio_monitoring: true,
+        };
+        let mut app = KvmApp::new(
+            kvm_core::Config::default(),
+            Box::new(NullBackend::with_capabilities(web_caps)),
+        );
+        let ctx = egui::Context::default();
+        app.start();
+        {
+            let backend = app
+                .backend
+                .as_any_mut()
+                .and_then(|any| any.downcast_mut::<NullBackend>())
+                .unwrap();
+            assert!(backend
+                .commands
+                .iter()
+                .any(|c| matches!(c, PlatformCommand::RefreshAudioDevices)));
+            backend.commands.clear();
+        }
+
+        // Reconnect HID uses ConnectHidInteractive on web.
+        app.reconnect_hid();
+        {
+            let backend = app
+                .backend
+                .as_any_mut()
+                .and_then(|any| any.downcast_mut::<NullBackend>())
+                .unwrap();
+            assert!(matches!(
+                backend.commands.as_slice(),
+                [PlatformCommand::ConnectHidInteractive]
+            ));
+            backend.commands.clear();
+        }
+
+        // Fullscreen toggle emits SetFullscreen and responds to FullscreenChanged.
+        app.toggle_fullscreen(&ctx);
+        assert!(app.fullscreen);
+        {
+            let backend = app
+                .backend
+                .as_any_mut()
+                .and_then(|any| any.downcast_mut::<NullBackend>())
+                .unwrap();
+            assert!(backend
+                .commands
+                .iter()
+                .any(|c| matches!(c, PlatformCommand::SetFullscreen(true))));
+            backend.push(PlatformEvent::FullscreenChanged(false));
+            backend.commands.clear();
+        }
+        let mut harness = Harness {
+            ctx,
+            app,
+            screen: Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)),
+            time: 0.0,
+        };
+        harness.frame(Vec::new());
+        assert!(!harness.app.fullscreen);
+
+        // Audio starts muted; toggling sends SetAudioMonitor(true); disconnect_video turns it off.
+        assert!(!harness.app.audio_state.active);
+        harness.app.toggle_audio_monitor();
+        assert!(harness
+            .commands()
+            .iter()
+            .any(|c| matches!(c, PlatformCommand::SetAudioMonitor { enabled: true, .. })));
+        harness.push(PlatformEvent::AudioChanged {
+            active: true,
+            device: Some("USB Digital Audio".to_string()),
+            error: None,
+        });
+        harness.frame(Vec::new());
+        assert!(harness.app.audio_state.active);
+        harness.app.disconnect_video();
+        assert!(harness
+            .commands()
+            .iter()
+            .any(|c| matches!(c, PlatformCommand::SetAudioMonitor { enabled: false, .. })));
     }
 }

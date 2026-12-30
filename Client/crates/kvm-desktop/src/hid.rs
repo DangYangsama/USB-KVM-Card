@@ -242,23 +242,7 @@ impl Drop for HidService {
 
 /// Merges relative moves, saturating at `-127..=127` and returning the remainder.
 fn merge_relative_move(previous: &mut Payload, payload: Payload) -> Option<Payload> {
-    let sum_x = previous.byte(3) as i8 as i16 + payload.byte(3) as i8 as i16;
-    let sum_y = previous.byte(4) as i8 as i16 + payload.byte(4) as i8 as i16;
-    let merged_x = sum_x.clamp(i16::from(i8::MIN + 1), i16::from(i8::MAX)) as i8;
-    let merged_y = sum_y.clamp(i16::from(i8::MIN + 1), i16::from(i8::MAX)) as i8;
-    let remainder_x = (sum_x - i16::from(merged_x)) as i8;
-    let remainder_y = (sum_y - i16::from(merged_y)) as i8;
-    *previous = protocol::relative_mouse_report(0, merged_x, merged_y, 0);
-    if remainder_x == 0 && remainder_y == 0 {
-        None
-    } else {
-        Some(protocol::relative_mouse_report(
-            0,
-            remainder_x,
-            remainder_y,
-            0,
-        ))
-    }
+    protocol::merge_relative_move(previous, payload)
 }
 
 fn worker(sender: HidSender, bus: EventBus) {

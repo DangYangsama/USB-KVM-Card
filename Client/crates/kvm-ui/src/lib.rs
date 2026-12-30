@@ -12,13 +12,13 @@ pub mod widgets;
 
 pub use app::KvmApp;
 pub use commands::{
-    CapturedKey, NullBackend, PlatformBackend, PlatformCommand, PlatformEvent, SystemTool,
-    TaskOutcome, VideoFrame,
+    CapturedKey, ExternalVideoFrame, NullBackend, PlatformBackend, PlatformCapabilities,
+    PlatformCommand, PlatformEvent, SystemTool, TaskOutcome, VideoFrame,
 };
 pub use i18n::Lang;
 pub use state::{
-    ControlPhase, FrameStats, PauseReason, TaskState, Tone, UsbState, VideoDevice, VideoInfo,
-    VideoMode,
+    AudioDevice, AudioState, ControlPhase, FrameStats, PauseReason, TaskState, Tone, UsbState,
+    VideoDevice, VideoInfo, VideoMode,
 };
 
 /// Product name shown in the window title and the interface.

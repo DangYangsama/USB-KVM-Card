@@ -131,6 +131,76 @@ impl KvmApp {
                                 self.request_screenshot();
                             }
                         });
+                        if self.capabilities.audio_monitoring {
+                            let audio_active = self.audio_state.active;
+                            let tip = if audio_active {
+                                let device = self
+                                    .audio_state
+                                    .device
+                                    .as_deref()
+                                    .unwrap_or(self.t("Audio"));
+                                format!(
+                                    "{}\n{}",
+                                    self.lang().audio_monitoring_active(device),
+                                    self.t("Right-click to choose an audio device")
+                                )
+                            } else {
+                                format!(
+                                    "{}\n{}",
+                                    self.t("Monitor capture audio"),
+                                    self.t("Right-click to choose an audio device")
+                                )
+                            };
+                            let response = widgets::icon_button(
+                                ui,
+                                &theme,
+                                if audio_active {
+                                    Icon::VolumeOn
+                                } else {
+                                    Icon::VolumeOff
+                                },
+                                &tip,
+                                audio_active,
+                            );
+                            if response.clicked() {
+                                self.toggle_audio_monitor();
+                            }
+                            let audio_devices = self.audio_devices.clone();
+                            let selected_audio = self.config.audio.device_name.clone();
+                            response.context_menu(|ui| {
+                                ui.set_min_width(220.0);
+                                if ui
+                                    .selectable_label(
+                                        selected_audio.is_none(),
+                                        self.t("Auto (match capture card)"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.select_audio_device(None);
+                                    ui.close();
+                                }
+                                for device in &audio_devices {
+                                    let is_selected =
+                                        selected_audio.as_deref() == Some(device.name.as_str());
+                                    if ui.selectable_label(is_selected, &device.name).clicked() {
+                                        self.select_audio_device(Some(device.name.clone()));
+                                        ui.close();
+                                    }
+                                }
+                                if audio_devices.is_empty() {
+                                    ui.label(
+                                        RichText::new(self.t("No audio input device found"))
+                                            .color(palette.text_dim)
+                                            .size(11.5),
+                                    );
+                                }
+                                ui.separator();
+                                if ui.button(self.t("Refresh audio devices")).clicked() {
+                                    self.refresh_audio_devices();
+                                    ui.close();
+                                }
+                            });
+                        }
                     });
                 });
             });
@@ -203,12 +273,13 @@ impl KvmApp {
                 self.disconnect_video();
                 ui.close();
             }
-            if ui
-                .add_enabled(
-                    self.video_info.is_some(),
-                    egui::Button::new(self.t("Resize window to the video (1:1)")),
-                )
-                .clicked()
+            if self.capabilities.window_resize
+                && ui
+                    .add_enabled(
+                        self.video_info.is_some(),
+                        egui::Button::new(self.t("Resize window to the video (1:1)")),
+                    )
+                    .clicked()
             {
                 self.fit_window_to_video(ui.ctx());
                 ui.close();
@@ -273,7 +344,12 @@ impl KvmApp {
                 ui.close();
             }
             ui.separator();
-            if ui.button(self.t("Reload keyboard / mouse")).clicked() {
+            let hid_label = if self.capabilities.hid_user_gesture && !hid_ready {
+                self.t("Select & connect KVM device")
+            } else {
+                self.t("Reload keyboard / mouse")
+            };
+            if ui.button(hid_label).clicked() {
                 self.reconnect_hid();
                 ui.close();
             }
@@ -289,14 +365,16 @@ impl KvmApp {
                 self.dialog = Dialog::ConfirmMcuReset;
                 ui.close();
             }
-            ui.menu_button(self.t("Local tools"), |ui| {
-                for tool in SystemTool::ALL {
-                    if ui.button(self.t(tool.label())).clicked() {
-                        self.backend_send(PlatformCommand::OpenSystemTool(tool));
-                        ui.close();
+            if self.capabilities.local_tools {
+                ui.menu_button(self.t("Local tools"), |ui| {
+                    for tool in SystemTool::ALL {
+                        if ui.button(self.t(tool.label())).clicked() {
+                            self.backend_send(PlatformCommand::OpenSystemTool(tool));
+                            ui.close();
+                        }
                     }
-                }
-            });
+                });
+            }
         });
     }
 
@@ -429,6 +507,16 @@ impl KvmApp {
                     .font(FontId::proportional(11.5))
                     .color(palette.text_muted),
             );
+            if self.control.is_live()
+                && self.capabilities.keyboard_lock_in_fullscreen
+                && !self.fullscreen
+            {
+                ui.label(
+                    RichText::new(self.t("Enter full screen to lock system shortcuts"))
+                        .font(FontId::proportional(10.5))
+                        .color(palette.text_dim),
+                );
+            }
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -532,9 +620,12 @@ impl KvmApp {
                 kvm_core::LinkState::Failed(_) | kvm_core::LinkState::Disconnected
             ) {
                 ui.add_space(6.0);
-                if widgets::secondary_button(ui, &theme, self.t("Reconnect keyboard / mouse"))
-                    .clicked()
-                {
+                let label = if self.capabilities.hid_user_gesture {
+                    self.t("Select & connect KVM device")
+                } else {
+                    self.t("Reconnect keyboard / mouse")
+                };
+                if widgets::secondary_button(ui, &theme, label).clicked() {
                     self.reconnect_hid();
                 }
             }
@@ -913,14 +1004,32 @@ impl KvmApp {
                         &hint,
                         palette.text_dim,
                     );
+                } else if self.relative_pointer() && self.cursor_lock_needs_gesture {
+                    chip(
+                        &painter,
+                        inner.center_bottom() - Vec2::new(0.0, 14.0),
+                        Align2::CENTER_BOTTOM,
+                        self.t("Click the video to lock cursor for relative mouse"),
+                        palette.accent,
+                    );
                 }
 
-                if surface.hovered() && self.control.is_live() {
+                if surface.hovered()
+                    && self.control.is_live()
+                    && !(self.relative_pointer() && self.cursor_lock_needs_gesture)
+                {
                     // While forwarding, the remote pointer is the one to watch.
                     ui.ctx().set_cursor_icon(CursorIcon::None);
                 }
-                if surface.clicked() && !self.control_enabled {
-                    self.start_control();
+                if surface.clicked() {
+                    if !self.control_enabled {
+                        self.start_control();
+                    } else if self.control.is_live()
+                        && self.relative_pointer()
+                        && self.cursor_lock_needs_gesture
+                    {
+                        self.request_cursor_lock();
+                    }
                 }
             });
     }

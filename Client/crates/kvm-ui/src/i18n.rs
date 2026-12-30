@@ -389,6 +389,39 @@ static ZH_TABLE: &[(&str, &str)] = &[
     ("Esc", "Esc"),
     ("Right Ctrl", "右 Ctrl"),
     ("Disabled", "禁用"),
+    ("Select & connect KVM device", "选择并连接 KVM 设备"),
+    (
+        "Enter full screen to lock system shortcuts",
+        "切换全屏可锁定系统快捷键",
+    ),
+    (
+        "Click the video to lock cursor for relative mouse",
+        "点击画面锁定光标进入相对鼠标模式",
+    ),
+    ("Browser negotiated", "由浏览器自动协商"),
+    ("Audio", "音频"),
+    ("Audio device", "音频设备"),
+    ("Auto (match capture card)", "自动（匹配采集卡）"),
+    ("Monitoring volume", "监听音量"),
+    ("Monitor capture audio", "监听采集卡音频"),
+    ("Mute capture audio", "静音采集卡音频"),
+    ("No audio input device found", "未发现音频输入设备"),
+    ("Refresh audio devices", "刷新音频设备"),
+    ("Monitoring", "监听中"),
+    ("Muted", "已静音"),
+    (
+        "Capture audio starts muted by default. Use the toolbar speaker button to listen.",
+        "采集卡音频默认静音，点击工具栏扬声器按钮可一键开启或关闭监听。",
+    ),
+    (
+        "Right-click to choose an audio device",
+        "右键可选择音频输入设备",
+    ),
+    ("Audio monitoring stopped", "已关闭音频监听"),
+    (
+        "WebHID requires a Chromium browser (Chrome / Edge)",
+        "WebHID 需要 Chromium 内核浏览器（Chrome / Edge）",
+    ),
 ];
 
 impl Lang {
@@ -634,6 +667,19 @@ impl Lang {
                 || format!("文本过长：{len} 个字符，上限为 {MAX_TEXT_CHARS}"),
             ),
         }
+    }
+    pub fn audio_line(self, message: &str) -> String {
+        self.choose(
+            || format!("Audio: {message}"),
+            || format!("音频：{message}"),
+        )
+    }
+
+    pub fn audio_monitoring_active(self, device: &str) -> String {
+        self.choose(
+            || format!("Audio monitoring ON · {device} (click to mute)"),
+            || format!("音频监听已开启 · {device}（点击静音）"),
+        )
     }
 }
 
