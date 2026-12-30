@@ -146,17 +146,18 @@ static ZH_TABLE: &[(&str, &str)] = &[
     ("Target", "目标机"),
     ("Off", "断开"),
     ("Reading the current state…", "正在读取当前状态…"),
-    ("Target 5V", "目标机 5V"),
-    ("No target 5V", "目标机无 5V"),
+    ("Target online", "目标机已连接"),
+    ("Target offline", "目标机未连接"),
+    ("Target USB detected", "已检测到目标机接入"),
     ("Cooling down…", "冷却中…"),
     ("Switching (power reset)…", "正在切换（断电复位）…"),
     (
-        "Target 5V power not detected (USB2 disconnected or powered off)",
-        "未检测到目标机 5V 供电（USB2 未插线或目标机已关机）",
+        "Target not detected (USB2 disconnected or powered off)",
+        "未检测到目标机（USB2 未插线或目标机已关机）",
     ),
     (
-        "Target has no 5V power (Slave VBUS absent); cannot switch to Target",
-        "目标机未供电（未检测到 Slave VBUS），无法切换到目标机",
+        "Target not connected; cannot switch to Target",
+        "目标机未连接，无法切换到目标机",
     ),
     (
         "USB switch is busy or cooling down; please retry shortly",
@@ -165,11 +166,6 @@ static ZH_TABLE: &[(&str, &str)] = &[
     (
         "Target USB power lost: shared USB port safely disconnected",
         "目标机 USB 掉电：共享 USB 口已安全断开",
-    ),
-    ("Target 5V present", "目标机 5V 已供电"),
-    (
-        "Target 5V absent (USB2 unplugged or powered off)",
-        "目标机无 5V 供电（USB2 未连接或已关机）",
     ),
     (
         "Switches the board's shared USB data port (for example a flash drive) between this \

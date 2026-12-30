@@ -586,9 +586,9 @@ impl KvmApp {
                             self.usb_refresh_at = None;
                             self.usb_retry_attempt = 0;
                             let message = match status.last_error {
-                                UsbSwitchError::NoSlaveVbus => self
-                                    .t("Target has no 5V power (Slave VBUS absent); cannot \
-                                     switch to Target"),
+                                UsbSwitchError::NoSlaveVbus => {
+                                    self.t("Target not connected; cannot switch to Target")
+                                }
                                 _ => self
                                     .t("USB switch is busy or cooling down; please retry shortly"),
                             }
@@ -1765,7 +1765,7 @@ impl KvmApp {
         }
         if mode == UsbSwitchMode::Controlled && !self.usb.can_select_target() {
             let message = self
-                .t("Target has no 5V power (Slave VBUS absent); cannot switch to Target")
+                .t("Target not connected; cannot switch to Target")
                 .to_string();
             self.usb.error = Some(message.clone());
             self.toast(Tone::Warning, message);

@@ -250,6 +250,36 @@ pub fn status_pill(ui: &mut Ui, palette: &Palette, label: &str, tone: Tone) -> R
     response
 }
 
+pub fn compact_status_pill(ui: &mut Ui, palette: &Palette, label: &str, tone: Tone) -> Response {
+    let color = palette.state_color(tone);
+    let font = FontId::proportional(10.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let height = 19.0;
+    let width = galley.size().x + 23.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let fill = Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        if palette.canvas.r() > 128 { 26 } else { 30 },
+    );
+    ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0, fill),
+        StrokeKind::Inside,
+    );
+    ui.painter()
+        .circle_filled(Pos2::new(rect.min.x + 8.5, rect.center().y), 2.8, color);
+    ui.painter().galley(
+        Pos2::new(rect.min.x + 15.5, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    response
+}
+
 pub fn keycap(ui: &mut Ui, palette: &Palette, label: &str, lit: bool) {
     let color = if lit {
         palette.accent

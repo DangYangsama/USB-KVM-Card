@@ -1222,7 +1222,7 @@ impl KvmApp {
 
         if let Some(mode) = self.usb.mode() {
             ui.label(
-                RichText::new(self.lang().current(self.t(mode.label())))
+                RichText::new(self.lang().usb_path(self.t(mode.label())))
                     .color(palette.text_dim)
                     .size(11.0),
             );
@@ -1255,7 +1255,7 @@ impl KvmApp {
                     .inner;
                 if option_blocked {
                     response = response.on_disabled_hover_text(
-                        self.t("Target 5V power not detected (USB2 disconnected or powered off)"),
+                        self.t("Target not detected (USB2 disconnected or powered off)"),
                     );
                 }
                 if response.clicked() {
@@ -1263,20 +1263,20 @@ impl KvmApp {
                 }
                 if mode == UsbSwitchMode::Controlled {
                     if let Some(vbus_on) = target_vbus {
-                        let badge = if vbus_on {
-                            self.t("Target 5V present")
+                        let (badge, tone, tip) = if vbus_on {
+                            (
+                                self.t("Target online"),
+                                Tone::Success,
+                                self.t("Target USB detected"),
+                            )
                         } else {
-                            self.t("Target 5V absent (USB2 unplugged or powered off)")
+                            (
+                                self.t("Target offline"),
+                                Tone::Warning,
+                                self.t("Target not detected (USB2 disconnected or powered off)"),
+                            )
                         };
-                        ui.label(
-                            RichText::new(badge)
-                                .color(if vbus_on {
-                                    palette.success
-                                } else {
-                                    palette.warning
-                                })
-                                .size(11.0),
-                        );
+                        widgets::compact_status_pill(ui, &palette, badge, tone).on_hover_text(tip);
                     }
                 }
             });

@@ -647,19 +647,45 @@ impl KvmApp {
 
     fn usb_card(&mut self, ui: &mut egui::Ui) {
         let palette = self.theme.palette;
-        let theme = self.theme;
         crate::theme::card_frame(&palette).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::section_heading(ui, &theme, self.t("USB data switch"), None);
-            ui.add_space(6.0);
             let mode = self.usb.mode();
             let slave_vbus = self.usb.slave_vbus_present();
             let can_select_target = self.usb.can_select_target();
             let cooldown = self.usb.in_cooldown();
             let busy = self.usb.busy;
             let error = self.usb.error.clone();
-            let current = mode.unwrap_or(UsbSwitchMode::Controller);
             let base_enabled = self.hid_state.is_ready() && !busy && !cooldown;
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(self.t("USB data switch").to_uppercase())
+                        .font(FontId::new(10.5, egui::FontFamily::Proportional))
+                        .color(palette.text_dim)
+                        .strong(),
+                );
+                if let Some(vbus_on) = slave_vbus {
+                    let (label, tone, tip) = if vbus_on {
+                        (
+                            self.t("Target online"),
+                            Tone::Success,
+                            self.t("Target USB detected"),
+                        )
+                    } else {
+                        (
+                            self.t("Target offline"),
+                            Tone::Warning,
+                            self.t("Target not detected (USB2 disconnected or powered off)"),
+                        )
+                    };
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        widgets::compact_status_pill(ui, &palette, label, tone).on_hover_text(tip);
+                    });
+                }
+            });
+
+            ui.add_space(6.0);
+            let button_width = ((ui.available_width() - 16.0) / 3.0).max(52.0);
             ui.horizontal(|ui| {
                 for candidate in [
                     UsbSwitchMode::Controller,
@@ -690,63 +716,40 @@ impl KvmApp {
                             },
                         ))
                         .corner_radius(CornerRadius::same(7))
-                        .min_size(Vec2::new(60.0, 28.0));
+                        .min_size(Vec2::new(button_width, 28.0));
                     let mut response = ui.add_enabled(enabled, button);
                     if target_blocked {
-                        response =
-                            response.on_disabled_hover_text(self.t(
-                                "Target 5V power not detected (USB2 disconnected or powered off)",
-                            ));
+                        response = response.on_disabled_hover_text(
+                            self.t("Target not detected (USB2 disconnected or powered off)"),
+                        );
                     }
                     if response.clicked() {
                         self.apply_usb_mode(candidate);
                     }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(5.0);
             let status_text = if busy {
                 self.t("Switching (power reset)…").to_string()
             } else if cooldown {
                 self.t("Cooling down…").to_string()
-            } else if mode.is_some() {
-                self.lang().current(self.t(current.label()))
+            } else if let Some(active) = mode {
+                let mode_name = match active {
+                    UsbSwitchMode::Controller => self.t("Host"),
+                    UsbSwitchMode::Controlled => self.t("Target"),
+                    UsbSwitchMode::Disconnected => self.t("Disconnected"),
+                };
+                self.lang().usb_path(mode_name)
             } else if self.usb_query_pending {
                 self.t("Reading the current state…").to_string()
             } else {
                 self.t("Not queried yet").to_string()
             };
-            if let Some(vbus_on) = slave_vbus {
-                let dot_color = if vbus_on {
-                    palette.success
-                } else {
-                    palette.warning
-                };
-                let vbus_label = if vbus_on {
-                    self.t("Target 5V")
-                } else {
-                    self.t("No target 5V")
-                };
-                ui.horizontal_wrapped(|ui| {
-                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.5, dot_color);
-                    ui.label(
-                        RichText::new(vbus_label)
-                            .font(FontId::proportional(10.5))
-                            .color(dot_color),
-                    );
-                    ui.label(
-                        RichText::new(format!("· {status_text}"))
-                            .font(FontId::proportional(10.5))
-                            .color(palette.text_dim),
-                    );
-                });
-            } else {
-                ui.label(
-                    RichText::new(status_text)
-                        .font(FontId::proportional(10.5))
-                        .color(palette.text_dim),
-                );
-            }
+            ui.label(
+                RichText::new(status_text)
+                    .font(FontId::proportional(10.5))
+                    .color(palette.text_dim),
+            );
             if let Some(error) = &error {
                 ui.label(
                     RichText::new(error)
