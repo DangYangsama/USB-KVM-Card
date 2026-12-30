@@ -4,6 +4,7 @@
 
 - `Firmware/` — CH582F 固件（C + PlatformIO）
 - `Client/` — Windows 桌面客户端（Rust + egui）
+- `MS2109/` — MS2109 采集芯片 EEPROM 固件（`ms2109-pro.bin`）
 
 ## 功能
 
@@ -56,6 +57,10 @@ cargo run --release -p kvm-desktop
 
 不想装 Rust 的话，可以直接从 [Releases](../../releases) 下载打包好的 `usb-kvm-card-vX.Y.Z.exe`：单文件、免安装、无需管理员权限；它没有代码签名，首次运行可能出现 SmartScreen 提示，选择「仍要运行」即可。
 
+### 3. MS2109 采集芯片固件
+
+`MS2109/ms2109-pro.bin` 是烧录给 MS2109 HDMI 采集芯片的 2 KB EEPROM 固件，来自 [matiaspl/ms2109-pro](https://github.com/matiaspl/ms2109-pro) 的 commit [`01307307acbf5ee5aa6a49ae6ad1de27dfd1b817`](https://github.com/matiaspl/ms2109-pro/commit/01307307acbf5ee5aa6a49ae6ad1de27dfd1b817)。
+
 ## 使用
 
 1. 目标机 HDMI 输出接入 USB 采集卡，采集卡接入本机。
@@ -77,6 +82,7 @@ cargo run --release -p kvm-desktop
 │   ├── crates/kvm-core/       协议、键鼠状态机、几何与配置（无 UI/OS 依赖）
 │   ├── crates/kvm-ui/         egui 界面与交互
 │   └── crates/kvm-desktop/    Windows 入口：HID、视频采集、配置持久化
+├── MS2109/                    MS2109 采集芯片 EEPROM 固件（ms2109-pro.bin）
 └── .github/workflows/         Windows CI（client.yml）与打 tag 发版（release.yml）
 ```
 
@@ -164,4 +170,4 @@ tag 与版本号不一致时工作流会在上传前失败；`v1.2.0-beta.1` 这
 - 文本输入按 US-QWERTY 布局发送，不受支持的字符会在发送前提示。
 - Windows 按 `VID + PID + bcdDevice` 缓存复合设备布局；固件会随受控侧拓扑递增 `bcdDevice`（Dual `0x0200` / BootOnly `0x0201` / AbsOnly `0x0202`），无需手动删除设备。
 - 相对鼠标依赖本方案的新固件；客户端连续三次查询不到鼠标配置时会自动降级为绝对模式并提示升级固件。
-- 当前版本：`2.0.0`。
+- 当前版本：`2.1.0`。
