@@ -182,7 +182,7 @@ trunk serve
 
 ## 发版
 
-推一个与 `Client/Cargo.toml` 中 workspace 版本一致的 tag，`release.yml` 会同时编译 Windows release 版 exe 与跨平台网页端离线静态压缩包并挂到对应的 Release 上（同时 `web-pages.yml` 会更新 GitHub Pages 在线版）：
+推一个与 `Client/Cargo.toml` 中 workspace 版本一致的 tag，`release.yml` 会同时编译 Windows release 版 exe 与跨平台网页端离线静态压缩包并挂到对应的 Release 上（GitHub Pages 在线版会在 `main` 分支的 `Client/**` 改动推送时由 `web-pages.yml` 自动更新）：
 
 ```bash
 git tag v2.2.0       # 必须等于 Client/Cargo.toml 的版本号
