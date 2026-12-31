@@ -145,16 +145,41 @@
         warnings.push(
           "当前不是安全上下文（需要 HTTPS 或 http://localhost），浏览器会禁用 WebHID 与采集卡权限。 / Not a secure context (HTTPS or localhost required for WebHID and capture devices)."
         );
-      } else if (!("hid" in navigator)) {
-        warnings.push(
-          "当前浏览器不支持 WebHID API，键盘鼠标控制不可用；请使用桌面版 Chrome / Edge / Brave / Opera。 / WebHID is not supported in this browser; please use desktop Chrome, Edge, Brave, or Opera."
-        );
+      } else {
+        if (!("hid" in navigator) || !navigator.hid) {
+          warnings.push(
+            "当前浏览器不支持或已禁用 WebHID API，键盘鼠标控制不可用；请使用桌面版 Chrome / Edge / Brave / Opera。 / WebHID is unavailable; please use desktop Chrome, Edge, Brave, or Opera."
+          );
+        }
+        if (!navigator.mediaDevices) {
+          warnings.push(
+            "当前浏览器禁用了 navigator.mediaDevices（常见原因：隐私/反指纹/禁用 WebRTC 扩展或浏览器策略），视频与音频采集不可用。 / navigator.mediaDevices is unavailable (often blocked by a privacy/WebRTC extension or browser policy); video and audio capture will be unavailable."
+          );
+        }
       }
 
       if (warnings.length > 0) {
         text.textContent = warnings.join(" ");
         banner.classList.add("visible");
       }
+
+      // Surface any fatal startup error on the loading screen instead of spinning forever.
+      function reportStartupError(detail) {
+        var overlay = document.getElementById("kvm-loading");
+        var status = document.getElementById("kvm-loading-status");
+        if (overlay && !overlay.classList.contains("hidden") && status) {
+          status.textContent = "启动失败 / Startup failed: " + detail;
+        }
+      }
+      window.addEventListener("error", function (ev) {
+        reportStartupError(ev.message || "Unexpected JavaScript error");
+      });
+      window.addEventListener("unhandledrejection", function (ev) {
+        var reason = ev.reason;
+        reportStartupError(
+          (reason && reason.message) ? reason.message : String(reason || "Unhandled promise rejection")
+        );
+      });
 
       // Register offline Service Worker on secure origins.
       if ("serviceWorker" in navigator && window.isSecureContext) {

@@ -235,6 +235,7 @@ mod web {
 
         fn install_device_change_listener(&self) {
             let Some(media_devices) = get_media_devices() else {
+                log::warn!("navigator.mediaDevices is unavailable; skipping devicechange listener");
                 return;
             };
             let weak = Rc::downgrade(&self.inner);
@@ -248,8 +249,23 @@ mod web {
                     hook();
                 };
             }) as Box<dyn FnMut()>);
-            media_devices.set_ondevicechange(Some(cb.as_ref().unchecked_ref::<Function>()));
-            self.inner.borrow_mut().on_device_change = Some(cb);
+            match media_devices.add_event_listener_with_callback(
+                "devicechange",
+                cb.as_ref().unchecked_ref::<Function>(),
+            ) {
+                Ok(()) => {
+                    self.inner.borrow_mut().on_device_change = Some(cb);
+                }
+                Err(err) => {
+                    log::warn!(
+                        "{}",
+                        format_js_error(
+                            "failed to register mediaDevices devicechange listener",
+                            &err
+                        )
+                    );
+                }
+            }
         }
 
         /// Enumerate `videoinput` devices. When `request_permission_if_blank` is true and labels
@@ -258,7 +274,7 @@ mod web {
             let Some(media_devices) = get_media_devices() else {
                 self.inner.borrow().bus.push(PlatformEvent::VideoChanged {
                     state: LinkState::Failed(
-                        "navigator.mediaDevices is unavailable (HTTPS or localhost required)"
+                        "navigator.mediaDevices is unavailable (HTTPS/localhost required and media access must not be blocked by browser extensions or policy)"
                             .to_string(),
                     ),
                     info: None,
@@ -324,7 +340,7 @@ mod web {
             let Some(media_devices) = get_media_devices() else {
                 self.inner.borrow().bus.push(PlatformEvent::VideoChanged {
                     state: LinkState::Failed(
-                        "navigator.mediaDevices is unavailable (HTTPS or localhost required)"
+                        "navigator.mediaDevices is unavailable (HTTPS/localhost required and media access must not be blocked by browser extensions or policy)"
                             .to_string(),
                     ),
                     info: None,
@@ -488,10 +504,14 @@ mod web {
             self.stop_stream_only();
             let mut inner = self.inner.borrow_mut();
             inner.generation = inner.generation.wrapping_add(1);
-            if let Some(md) = get_media_devices() {
-                md.set_ondevicechange(None);
+            if let Some(cb) = inner.on_device_change.take() {
+                if let Some(md) = get_media_devices() {
+                    let _ = md.remove_event_listener_with_callback(
+                        "devicechange",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                }
             }
-            inner.on_device_change = None;
         }
 
         fn stop_stream_only(&self) {
@@ -746,9 +766,17 @@ mod web {
         }
     }
 
-    fn get_media_devices() -> Option<web_sys::MediaDevices> {
+    pub(crate) fn get_media_devices() -> Option<web_sys::MediaDevices> {
         let window = web_sys::window()?;
-        window.navigator().media_devices().ok()
+        // `Navigator::media_devices()` only returns `Err` if the JS getter throws; when
+        // `navigator.mediaDevices` is `null` or `undefined` (e.g. blocked by a privacy/WebRTC
+        // extension, policy, or insecure context), `web-sys` still yields `Ok(null/undefined)`.
+        let md = window.navigator().media_devices().ok()?;
+        let val: &JsValue = md.as_ref();
+        if val.is_null() || val.is_undefined() || !val.is_object() {
+            return None;
+        }
+        Some(md)
     }
 
     fn is_document_hidden() -> bool {
@@ -952,6 +980,8 @@ mod web {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web::get_media_devices;
 #[cfg(target_arch = "wasm32")]
 pub use web::WebVideoService;
 

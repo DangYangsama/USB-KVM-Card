@@ -80,6 +80,7 @@ mod web {
 
     use super::{choose_audio_device, AudioDeviceEntry};
     use crate::bus::EventBus;
+    use crate::video::get_media_devices;
 
     struct AudioInner {
         bus: EventBus,
@@ -172,7 +173,7 @@ mod web {
                     active: false,
                     device: None,
                     error: Some(
-                        "navigator.mediaDevices is unavailable (HTTPS or localhost required)"
+                        "navigator.mediaDevices is unavailable (HTTPS/localhost required and media access must not be blocked by browser extensions or policy)"
                             .to_string(),
                     ),
                 });
@@ -395,11 +396,6 @@ mod web {
                 error: Some(message),
             });
         }
-    }
-
-    fn get_media_devices() -> Option<web_sys::MediaDevices> {
-        let window = web_sys::window()?;
-        window.navigator().media_devices().ok()
     }
 
     async fn enumerate_audio_inputs(

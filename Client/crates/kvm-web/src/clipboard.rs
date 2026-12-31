@@ -13,7 +13,7 @@ mod web {
             return;
         };
         let clipboard = window.navigator().clipboard();
-        if clipboard.is_undefined() || clipboard.is_null() {
+        if clipboard.is_undefined() || clipboard.is_null() || !clipboard.is_object() {
             bus.push(PlatformEvent::Notice {
                 tone: Tone::Warning,
                 text: "Clipboard API unavailable; press Ctrl+V directly in the text box"

@@ -201,8 +201,9 @@ mod web {
     impl WebHidService {
         pub fn new(bus: EventBus) -> Self {
             let hid = web_sys::window().map(|w| w.navigator().hid());
-            // Check whether navigator.hid is actually defined (non-Chromium or insecure context).
-            let hid = hid.filter(|h| !h.is_undefined() && !h.is_null());
+            // Check whether navigator.hid is actually a valid object (non-Chromium, insecure
+            // context, or blocked by a browser extension/policy).
+            let hid = hid.filter(|h| !h.is_undefined() && !h.is_null() && h.is_object());
 
             let service = Self {
                 inner: Rc::new(RefCell::new(WebHidInner {
@@ -248,7 +249,18 @@ mod web {
                     });
                 }
             }) as Box<dyn FnMut(HidConnectionEvent)>);
-            hid.set_onconnect(Some(on_connect.as_ref().unchecked_ref::<Function>()));
+            let connect_registered = hid
+                .add_event_listener_with_callback(
+                    "connect",
+                    on_connect.as_ref().unchecked_ref::<Function>(),
+                )
+                .map_err(|err| {
+                    log::warn!(
+                        "{}",
+                        format_js_error("failed to register WebHID connect listener", &err)
+                    );
+                })
+                .is_ok();
 
             let weak_disc = Rc::downgrade(&self.inner);
             let on_disconnect = Closure::wrap(Box::new(move |event: HidConnectionEvent| {
@@ -275,11 +287,26 @@ mod web {
                     bus.push(PlatformEvent::HidChanged(LinkState::Disconnected));
                 }
             }) as Box<dyn FnMut(HidConnectionEvent)>);
-            hid.set_ondisconnect(Some(on_disconnect.as_ref().unchecked_ref::<Function>()));
+            let disconnect_registered = hid
+                .add_event_listener_with_callback(
+                    "disconnect",
+                    on_disconnect.as_ref().unchecked_ref::<Function>(),
+                )
+                .map_err(|err| {
+                    log::warn!(
+                        "{}",
+                        format_js_error("failed to register WebHID disconnect listener", &err)
+                    );
+                })
+                .is_ok();
 
             let mut inner = self.inner.borrow_mut();
-            inner.on_connect = Some(on_connect);
-            inner.on_disconnect = Some(on_disconnect);
+            if connect_registered {
+                inner.on_connect = Some(on_connect);
+            }
+            if disconnect_registered {
+                inner.on_disconnect = Some(on_disconnect);
+            }
         }
 
         /// Silent startup connect: only inspects already-authorized devices via `getDevices()`.
