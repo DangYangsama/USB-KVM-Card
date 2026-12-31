@@ -188,7 +188,8 @@ fn build_style(palette: Palette) -> Style {
     style.spacing.window_margin = Margin::same(18);
     style.spacing.menu_margin = Margin::same(10);
     style.spacing.indent = 18.0;
-    style.spacing.slider_width = 150.0;
+    style.spacing.slider_width = 160.0;
+    style.spacing.slider_rail_height = 6.0;
     style.spacing.combo_width = 170.0;
     style.spacing.text_edit_width = 220.0;
     style.animation_time = 0.12;
@@ -242,6 +243,8 @@ fn visuals(palette: Palette) -> Visuals {
     visuals.selection.stroke = Stroke::new(1.0, palette.accent);
     visuals.button_frame = true;
     visuals.indent_has_left_vline = false;
+    visuals.slider_trailing_fill = true;
+    visuals.handle_shape = egui::style::HandleShape::Circle;
     visuals.window_shadow = Shadow {
         offset: [0, 16],
         blur: 44,

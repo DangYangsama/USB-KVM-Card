@@ -601,13 +601,19 @@ impl KvmApp {
                                     |ui| {
                                         let mut percent =
                                             (state.draft.audio.volume * 100.0).round();
-                                        if ui
-                                            .add(
-                                                egui::Slider::new(&mut percent, 0.0..=100.0)
-                                                    .suffix("%")
-                                                    .fixed_decimals(0),
-                                            )
-                                            .changed()
+                                        if widgets::value_slider(
+                                            ui,
+                                            &theme,
+                                            &mut percent,
+                                            0.0..=100.0,
+                                            widgets::SliderFormat {
+                                                suffix: "%",
+                                                decimals: 0,
+                                                step: Some(1.0),
+                                                drag_speed: 0.5,
+                                            },
+                                        )
+                                        .changed()
                                         {
                                             state.draft.audio.volume =
                                                 (percent / 100.0).clamp(0.0, 1.0);
@@ -716,13 +722,17 @@ impl KvmApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut state.draft.control.relative_sensitivity,
-                                            RELATIVE_SENSITIVITY_MIN..=RELATIVE_SENSITIVITY_MAX,
-                                        )
-                                        .suffix("×")
-                                        .fixed_decimals(2),
+                                    widgets::value_slider(
+                                        ui,
+                                        &self.theme,
+                                        &mut state.draft.control.relative_sensitivity,
+                                        RELATIVE_SENSITIVITY_MIN..=RELATIVE_SENSITIVITY_MAX,
+                                        widgets::SliderFormat {
+                                            suffix: "×",
+                                            decimals: 2,
+                                            step: Some(0.05),
+                                            drag_speed: 0.01,
+                                        },
                                     );
                                 },
                             );
@@ -1040,12 +1050,17 @@ impl KvmApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut state.draft.interface.panel_width,
-                                            PANEL_WIDTH_MIN..=PANEL_WIDTH_MAX,
-                                        )
-                                        .show_value(true),
+                                    widgets::value_slider(
+                                        ui,
+                                        &self.theme,
+                                        &mut state.draft.interface.panel_width,
+                                        PANEL_WIDTH_MIN..=PANEL_WIDTH_MAX,
+                                        widgets::SliderFormat {
+                                            suffix: " px",
+                                            decimals: 0,
+                                            step: Some(1.0),
+                                            drag_speed: 1.0,
+                                        },
                                     );
                                 },
                             );
