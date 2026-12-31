@@ -7,7 +7,7 @@
 
 static const uint8_t controller_device[] = {
     0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, USB_EP0_PACKET_SIZE,
-    0x3d, 0x41, 0x07, 0x21, 0x00, 0x01, 0x01, 0x02, 0x00, 0x01,
+    0x3d, 0x41, 0x07, 0x21, 0x01, 0x01, 0x01, 0x02, 0x00, 0x01,
 };
 
 /* bcdDevice changes with the topology so Windows re-reads the interface layout. */
@@ -145,14 +145,15 @@ static const uint8_t manufacturer[] = {
     'n', 0, 'o', 0, 'l', 0, 'o', 0, 'g', 0, 'y', 0,
 };
 static const uint8_t controller_product[] = {
-    0x1c, 0x03, 'K', 0, 'V', 0, 'M', 0, ' ', 0, 'C', 0, 'a', 0, 'r', 0,
-    'd', 0, ' ', 0, 'M', 0, 'i', 0, 'n', 0, 'i', 0,
+    0x1a, 0x03, 'U', 0, 'S', 0, 'B', 0, ' ', 0, 'K', 0, 'V', 0, 'M', 0,
+    ' ', 0, 'C', 0, 'a', 0, 'r', 0, 'd', 0,
 };
 static const uint8_t controlled_product[] = {
     0x1e, 0x03, 'K', 0, 'V', 0, 'M', 0, ' ', 0, 'C', 0, 'o', 0, 'n', 0,
     't', 0, 'r', 0, 'o', 0, 'l', 0, 'l', 0, 'e', 0, 'd', 0,
 };
 
+_Static_assert(sizeof(controller_product) == 0x1a, "controller product string length");
 _Static_assert(sizeof(controller_config) == 0x29, "controller config length");
 _Static_assert(sizeof(controlled_config_dual) == 0x54, "controlled dual config length");
 _Static_assert(sizeof(controlled_config_boot) == 0x3b, "controlled boot-only config length");

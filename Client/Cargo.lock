@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "kvm-core"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1277,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "kvm-desktop"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "eframe",
  "egui",
@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "kvm-ui"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "egui",
  "kvm-core",
@@ -1304,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "kvm-web"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "eframe",
  "egui",

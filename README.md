@@ -185,8 +185,8 @@ trunk serve
 推一个与 `Client/Cargo.toml` 中 workspace 版本一致的 tag，`release.yml` 会同时编译 Windows release 版 exe 与跨平台网页端离线静态压缩包并挂到对应的 Release 上（同时 `web-pages.yml` 会更新 GitHub Pages 在线版）：
 
 ```bash
-git tag v2.1.0       # 必须等于 Client/Cargo.toml 的版本号
-git push origin v2.1.0
+git tag v2.2.0       # 必须等于 Client/Cargo.toml 的版本号
+git push origin v2.2.0
 ```
 
 tag 与版本号不一致时工作流会在上传前失败；`v2.2.0-beta.1` 这类带 `-` 的 tag 会发布为 pre-release。产物包括 `usb-kvm-card-vX.Y.Z.exe`（未签名）与 `usb-kvm-card-web-vX.Y.Z.zip`。
@@ -198,4 +198,8 @@ tag 与版本号不一致时工作流会在上传前失败；`v2.2.0-beta.1` 这
 - 文本输入按 US-QWERTY 布局发送，不受支持的字符会在发送前提示。
 - Windows 按 `VID + PID + bcdDevice` 缓存复合设备布局；固件会随受控侧拓扑递增 `bcdDevice`（Dual `0x0200` / BootOnly `0x0201` / AbsOnly `0x0202`），无需手动删除设备。
 - 相对鼠标依赖本方案的新固件；客户端连续三次查询不到鼠标配置时会自动降级为绝对模式并提示升级固件。
-- 当前版本：`2.1.0`。
+- 当前版本：`2.2.0`。
+
+## 致谢
+
+本项目在设计与实现过程中参考了开源项目 [Jackadminx/KVM-Card-Mini](https://github.com/Jackadminx/KVM-Card-Mini) 的整体方案、通信协议与基础固件，特此向原作者表示感谢。
