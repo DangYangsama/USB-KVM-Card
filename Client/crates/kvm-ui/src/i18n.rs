@@ -290,6 +290,10 @@ static ZH_TABLE: &[(&str, &str)] = &[
         "窗口失去焦点时释放按键",
     ),
     ("Ignore OS auto repeat", "忽略系统按键重复"),
+    (
+        "Sync Caps / Num Lock with this computer on control",
+        "进入控制态时自动同步本机 Caps / Num Lock",
+    ),
     ("Mouse mode", "鼠标模式"),
     ("Relative sensitivity", "相对灵敏度"),
     (
@@ -344,8 +348,20 @@ static ZH_TABLE: &[(&str, &str)] = &[
         "慢速节奏（适用于 BIOS/UEFI 和旧系统）",
     ),
     (
-        "Caps Lock is ON in the controlled computer: typed letters will arrive in upper case.",
-        "目标机的大写锁定已开启：输入的字母会以大写形式到达。",
+        "Auto-compensate when target Caps Lock is ON",
+        "目标机开启 Caps Lock 时自动补偿大小写",
+    ),
+    (
+        "Caps Lock is ON in the controlled computer: letter case will be compensated automatically.",
+        "目标机的大写锁定已开启：发送时将自动补偿字母大小写。",
+    ),
+    (
+        "Caps Lock is ON in the controlled computer: typed letters will arrive with inverted case.",
+        "目标机的大写锁定已开启：输入的字母将出现大小写反转。",
+    ),
+    (
+        "Target keyboard LED state unknown",
+        "目标机键盘指示灯状态未知",
     ),
     (
         "Press the keys you want to send; modifiers are captured as modifiers. Use the key pad \
@@ -679,6 +695,13 @@ impl Lang {
         self.choose(
             || format!("Audio monitoring ON · {device} (click to mute)"),
             || format!("音频监听已开启 · {device}（点击静音）"),
+        )
+    }
+
+    pub fn target_lock_status(self, key: &str, state: &str) -> String {
+        self.choose(
+            || format!("Target {key}: {state}"),
+            || format!("目标机{key}：{state}"),
         )
     }
 }

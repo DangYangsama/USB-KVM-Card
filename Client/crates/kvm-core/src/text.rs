@@ -70,6 +70,14 @@ pub fn key_for_char(ch: char) -> Option<TextKey> {
     Some(key)
 }
 
+pub fn key_for_char_with_caps_lock(ch: char, target_caps_lock: bool) -> Option<TextKey> {
+    let mut key = key_for_char(ch)?;
+    if target_caps_lock && ch.is_ascii_alphabetic() {
+        key.shift = !key.shift;
+    }
+    Some(key)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnsupportedChar {
     /// Index in the normalised text, 0 based; Display shows `index + 1`.
@@ -198,5 +206,35 @@ mod tests {
         assert_eq!(plain.as_bytes(), &[1, 0, 0, 0, 0x04, 0, 0, 0, 0, 0]);
         let shifted = key_for_char('A').unwrap().press_payload();
         assert_eq!(shifted.as_bytes(), &[1, 0, 0x02, 0, 0x04, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn caps_lock_compensation_inverts_shift_only_for_ascii_letters() {
+        assert_eq!(
+            key_for_char_with_caps_lock('a', true),
+            Some(TextKey::new(0x04, true))
+        );
+        assert_eq!(
+            key_for_char_with_caps_lock('A', true),
+            Some(TextKey::new(0x04, false))
+        );
+        assert_eq!(
+            key_for_char_with_caps_lock('z', true),
+            Some(TextKey::new(0x1D, true))
+        );
+        assert_eq!(
+            key_for_char_with_caps_lock('Z', true),
+            Some(TextKey::new(0x1D, false))
+        );
+        // Digits, symbols, and whitespace are unaffected by Caps Lock on US-QWERTY.
+        for ch in ['0', '1', '!', '@', '-', '_', ' ', '\t', '\n'] {
+            assert_eq!(
+                key_for_char_with_caps_lock(ch, true),
+                key_for_char(ch),
+                "non-letter {ch:?} should not change shift"
+            );
+        }
+        assert_eq!(key_for_char_with_caps_lock('a', false), key_for_char('a'));
+        assert_eq!(key_for_char_with_caps_lock('A', false), key_for_char('A'));
     }
 }

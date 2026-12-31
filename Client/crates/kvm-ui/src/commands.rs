@@ -33,7 +33,7 @@ impl Default for PlatformCapabilities {
             video_format_selection: true,
             hid_user_gesture: false,
             keyboard_lock_in_fullscreen: false,
-            audio_monitoring: false,
+            audio_monitoring: true,
         }
     }
 }
@@ -246,6 +246,10 @@ pub trait PlatformBackend {
     fn take_captured_keys(&mut self) -> Vec<CapturedKey> {
         Vec::new()
     }
+    /// Current local host keyboard lock LEDs (Num/Caps/Scroll), if readable on this platform.
+    fn host_lock_state(&self) -> Option<kvm_core::LedState> {
+        None
+    }
     /// Test hook: lets a harness inspect the fake backend after driving the UI.
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         None
@@ -261,6 +265,7 @@ pub struct NullBackend {
     pub frame: Option<VideoFrame>,
     pub external_frame: Option<ExternalVideoFrame>,
     pub captured: Vec<CapturedKey>,
+    pub host_leds: Option<kvm_core::LedState>,
     /// Test hook: extra `take_frame` copies of `frame`, proving one repaint uploads one frame.
     pub repeat_frames: usize,
 }
@@ -309,6 +314,10 @@ impl PlatformBackend for NullBackend {
 
     fn take_captured_keys(&mut self) -> Vec<CapturedKey> {
         std::mem::take(&mut self.captured)
+    }
+
+    fn host_lock_state(&self) -> Option<kvm_core::LedState> {
+        self.host_leds
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {

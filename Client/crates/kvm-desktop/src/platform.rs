@@ -10,6 +10,7 @@ use kvm_ui::{
     CapturedKey, PlatformBackend, PlatformCommand, PlatformEvent, Tone, VideoDevice, VideoFrame,
 };
 
+use crate::audio::{AudioCommand, AudioService};
 use crate::bus::EventBus;
 use crate::config_store::{self, Loaded, Writer};
 use crate::hid::{HidCommand, HidService};
@@ -23,6 +24,8 @@ pub struct DesktopBackend {
     hid: HidService,
     plans: PlanService,
     video: VideoService,
+    audio: AudioService,
+    active_video_name: Option<String>,
     config: Writer,
     capture_events: Sender<CapturedKey>,
     captured: Receiver<CapturedKey>,
@@ -37,6 +40,7 @@ impl DesktopBackend {
         let hid = HidService::spawn(bus.clone());
         let plans = PlanService::spawn(bus.clone(), hid.sender());
         let video = VideoService::spawn(bus.clone());
+        let audio = AudioService::spawn(bus.clone());
         let notify_bus = bus.clone();
         let config = Writer::spawn(
             loaded.path.clone(),
@@ -52,6 +56,8 @@ impl DesktopBackend {
             hid,
             plans,
             video,
+            audio,
+            active_video_name: None,
             config,
             capture_events,
             captured,
@@ -265,6 +271,7 @@ impl DesktopBackend {
         self.shutting_down = true;
         self.capture = None;
         self.plans.shutdown();
+        self.audio.shutdown();
         self.video.shutdown();
         self.hid.shutdown();
         // Last: the worker flushes the configuration chosen just before exit.
@@ -347,6 +354,7 @@ impl PlatformBackend for DesktopBackend {
                 format,
             } => {
                 let VideoDevice { index, name } = device;
+                self.active_video_name = Some(name.clone());
                 let _ = self.video.try_send(VideoCommand::Start {
                     index,
                     name,
@@ -355,7 +363,23 @@ impl PlatformBackend for DesktopBackend {
                 });
             }
             PlatformCommand::DisconnectVideo => {
+                self.active_video_name = None;
                 let _ = self.video.try_send(VideoCommand::Stop);
+            }
+            PlatformCommand::RefreshAudioDevices => {
+                self.audio.try_send(AudioCommand::RefreshDevices);
+            }
+            PlatformCommand::SetAudioMonitor {
+                enabled,
+                device_index,
+                volume,
+            } => {
+                self.audio.try_send(AudioCommand::SetMonitor {
+                    enabled,
+                    device_index,
+                    volume,
+                    active_video_name: self.active_video_name.clone(),
+                });
             }
             PlatformCommand::RunPlan(plan) => {
                 if self.plans.try_send(PlanCommand::Run(plan)).is_err() {
@@ -383,12 +407,8 @@ impl PlatformBackend for DesktopBackend {
             }
             PlatformCommand::OpenSystemTool(tool) => tools::launch(tool, &self.bus),
             PlatformCommand::SetKeyboardCapture(enable) => self.set_keyboard_capture(enable),
-            // Fullscreen and cursor grab are handled by eframe ViewportCommand on native desktop;
-            // capture audio monitoring is currently web-only.
-            PlatformCommand::RefreshAudioDevices
-            | PlatformCommand::SetAudioMonitor { .. }
-            | PlatformCommand::SetFullscreen(_)
-            | PlatformCommand::SetCursorLock(_) => {}
+            // Fullscreen and cursor grab are handled by eframe ViewportCommand on native desktop.
+            PlatformCommand::SetFullscreen(_) | PlatformCommand::SetCursorLock(_) => {}
             PlatformCommand::Shutdown => self.shutdown_services(),
         }
     }
@@ -403,6 +423,10 @@ impl PlatformBackend for DesktopBackend {
 
     fn take_captured_keys(&mut self) -> Vec<CapturedKey> {
         self.captured.try_iter().collect()
+    }
+
+    fn host_lock_state(&self) -> Option<kvm_core::LedState> {
+        Some(winutil::host_lock_state())
     }
 }
 

@@ -7,6 +7,9 @@ use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData,
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL,
+};
 
 /// Bound on clipboard size so a broken block cannot make the client scan gigabytes.
 const MAX_CLIPBOARD_CHARS: usize = 1_048_576;
@@ -85,6 +88,24 @@ pub fn local_timestamp() -> String {
         "{:04}{:02}{:02}-{:02}{:02}{:02}",
         time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond
     )
+}
+
+/// Reads the local Windows toggle-key LED state (Num Lock / Caps Lock / Scroll Lock).
+pub fn host_lock_state() -> kvm_core::LedState {
+    // SAFETY: `GetKeyState` takes only a virtual-key code and reads the thread keyboard state.
+    unsafe {
+        let mut raw = 0u8;
+        if GetKeyState(i32::from(VK_NUMLOCK)) & 1 != 0 {
+            raw |= 0b001;
+        }
+        if GetKeyState(i32::from(VK_CAPITAL)) & 1 != 0 {
+            raw |= 0b010;
+        }
+        if GetKeyState(i32::from(VK_SCROLL)) & 1 != 0 {
+            raw |= 0b100;
+        }
+        kvm_core::LedState::from_raw(raw)
+    }
 }
 
 #[cfg(test)]

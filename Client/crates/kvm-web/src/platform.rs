@@ -186,6 +186,10 @@ mod web {
         fn take_captured_keys(&mut self) -> Vec<CapturedKey> {
             self.input.take_captured_keys()
         }
+
+        fn host_lock_state(&self) -> Option<kvm_core::LedState> {
+            self.input.host_lock_state()
+        }
     }
 }
 

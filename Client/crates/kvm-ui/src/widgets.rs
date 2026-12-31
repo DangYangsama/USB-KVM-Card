@@ -318,7 +318,7 @@ pub fn keycap(ui: &mut Ui, palette: &Palette, label: &str, lit: bool) {
     };
     let font = FontId::monospace(11.0);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
-    let size = Vec2::new(galley.size().x + 16.0, 20.0);
+    let size = Vec2::new(galley.size().x + 14.0, 20.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let fill = if lit {
         palette.accent_soft
@@ -344,6 +344,59 @@ pub fn keycap(ui: &mut Ui, palette: &Palette, label: &str, lit: bool) {
         galley,
         color,
     );
+}
+
+/// Compact target-keyboard lock LED indicator for the status bar (`NUM` / `CAPS` / `SCRL`).
+pub fn led_keycap(ui: &mut Ui, palette: &Palette, label: &str, on: bool, known: bool) -> Response {
+    let lit = known && on;
+    let color = if lit {
+        palette.success
+    } else {
+        palette.text_dim
+    };
+    let font = FontId::monospace(10.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let size = Vec2::new(galley.size().x + 20.0, 20.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let fill = if lit {
+        Color32::from_rgba_unmultiplied(
+            palette.success.r(),
+            palette.success.g(),
+            palette.success.b(),
+            if palette.canvas.r() > 128 { 24 } else { 30 },
+        )
+    } else {
+        palette.surface
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(
+            1.0,
+            if lit {
+                palette.success
+            } else {
+                palette.border_soft
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let dot_color = if lit {
+        palette.success
+    } else if known {
+        palette.border
+    } else {
+        palette.border_soft
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(rect.min.x + 7.5, rect.center().y), 2.5, dot_color);
+    ui.painter().galley(
+        Pos2::new(rect.min.x + 13.5, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    response
 }
 
 pub fn section_heading(ui: &mut Ui, theme: &Theme, title: &str, trailing: Option<&str>) {

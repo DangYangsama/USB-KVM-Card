@@ -175,6 +175,8 @@ pub struct TaskState {
     pub running: bool,
     /// Long tasks show progress and pause control; a one-shot chord stays invisible.
     pub show_progress: bool,
+    /// Silent background tasks (such as lock-key sync) do not emit completion toasts.
+    pub silent: bool,
     pub sent: u32,
     pub total: u32,
     pub last_message: Option<String>,

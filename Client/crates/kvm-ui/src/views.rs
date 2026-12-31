@@ -1085,9 +1085,9 @@ impl KvmApp {
                             })
                             .unwrap_or_else(|| self.t("Firmware mouse state unknown").to_string()),
                     );
-                    ui.add_space(12.0);
+                    ui.add_space(8.0);
                     vertical_divider(ui, &palette);
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     for (label, lit) in [
                         ("CTRL", self.keyboard.modifiers() & 0x11 != 0),
                         ("SHIFT", self.keyboard.modifiers() & 0x22 != 0),
@@ -1095,7 +1095,28 @@ impl KvmApp {
                         ("META", self.keyboard.modifiers() & 0x88 != 0),
                     ] {
                         widgets::keycap(ui, &palette, label, lit);
-                        ui.add_space(4.0);
+                        ui.add_space(3.0);
+                    }
+                    ui.add_space(5.0);
+                    vertical_divider(ui, &palette);
+                    ui.add_space(8.0);
+                    let led_known = self.led.is_some();
+                    let led_state = self.led.unwrap_or_default();
+                    for (label, name, on) in [
+                        ("NUM", self.t("Num Lock"), led_state.num_lock()),
+                        ("CAPS", self.t("Caps Lock"), led_state.caps_lock()),
+                        ("SCRL", self.t("Scroll Lock"), led_state.scroll_lock()),
+                    ] {
+                        let tip = if led_known {
+                            self.lang().target_lock_status(
+                                name,
+                                if on { self.t("ON") } else { self.t("off") },
+                            )
+                        } else {
+                            self.t("Target keyboard LED state unknown").to_string()
+                        };
+                        widgets::led_keycap(ui, &palette, label, on, led_known).on_hover_text(tip);
+                        ui.add_space(3.0);
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -206,6 +206,8 @@ pub struct ControlPrefs {
     pub release_on_focus_loss: bool,
     /// Ignore OS auto repeat so the target keeps its own repeat rate.
     pub ignore_auto_repeat: bool,
+    /// Automatically synchronize target Caps Lock / Num Lock with this computer on entering control.
+    pub sync_lock_keys_on_control: bool,
     pub mouse_mode: MouseModePref,
     pub relative_sensitivity: f32,
 }
@@ -217,6 +219,7 @@ impl Default for ControlPrefs {
             start_control_on_connect: true,
             release_on_focus_loss: true,
             ignore_auto_repeat: true,
+            sync_lock_keys_on_control: false,
             mouse_mode: MouseModePref::Auto,
             relative_sensitivity: RELATIVE_SENSITIVITY_DEFAULT,
         }
@@ -452,6 +455,7 @@ mod tests {
         let text = r#"{"schema_version":1,"control":{"release_key":"escape"}}"#;
         let parsed = Config::from_json(text).expect("parse");
         assert_eq!(parsed.control.release_key, ReleaseKey::Escape);
+        assert!(!parsed.control.sync_lock_keys_on_control);
         assert_eq!(parsed.control.mouse_mode, MouseModePref::Auto);
         assert_eq!(
             parsed.control.relative_sensitivity,

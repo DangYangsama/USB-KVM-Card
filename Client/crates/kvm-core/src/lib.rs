@@ -19,8 +19,8 @@ pub use mouse::{
 };
 pub use plan::{PlanKind, PlanPlayer, SendPlan, TextPlanError};
 pub use protocol::{
-    HidProtocol, MouseConfigFlags, MouseConfigStatus, MouseTopology, Payload, Reply, ReplyError,
-    ReplyKind, UsbSwitchError, UsbSwitchMode, UsbSwitchPhase, UsbSwitchStatus,
+    HidProtocol, LedState, MouseConfigFlags, MouseConfigStatus, MouseTopology, Payload, Reply,
+    ReplyError, ReplyKind, UsbSwitchError, UsbSwitchMode, UsbSwitchPhase, UsbSwitchStatus,
 };
 pub use shortcut::{Chord, Preset};
 

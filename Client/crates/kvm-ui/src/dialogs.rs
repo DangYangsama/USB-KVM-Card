@@ -6,7 +6,10 @@ use kvm_core::config::{
     VideoPrefs, MAX_PRESETS, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN, RELATIVE_SENSITIVITY_MAX,
     RELATIVE_SENSITIVITY_MIN,
 };
-use kvm_core::plan::{PlanPlayer, SendPlan, MAX_TEXT_CHARS, SLOW_TEXT_KEY_GAP, SLOW_TEXT_KEY_HOLD};
+use kvm_core::plan::{
+    PlanPlayer, SendPlan, MAX_TEXT_CHARS, SLOW_TEXT_KEY_GAP, SLOW_TEXT_KEY_HOLD, TEXT_KEY_GAP,
+    TEXT_KEY_HOLD,
+};
 use kvm_core::protocol::modifier;
 use kvm_core::shortcut::{Chord, Preset, MAX_CHORD_KEYS};
 use kvm_core::text::{self, UnsupportedChar};
@@ -102,12 +105,25 @@ impl SettingsState {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TextInputState {
     pub text: String,
     pub unsupported: Vec<UnsupportedChar>,
     /// Slow pace for BIOS/UEFI and old systems that drop reports closer than ~30 ms.
     pub slow: bool,
+    /// Invert Shift on ASCII letters when the target reports Caps Lock ON.
+    pub compensate_caps_lock: bool,
+}
+
+impl Default for TextInputState {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            unsupported: Vec::new(),
+            slow: false,
+            compensate_caps_lock: true,
+        }
+    }
 }
 
 impl TextInputState {
@@ -127,21 +143,38 @@ impl TextInputState {
             && text::normalized_chars(&self.text).len() <= MAX_TEXT_CHARS
     }
 
-    pub fn plan(&self) -> Result<SendPlan, kvm_core::TextPlanError> {
-        if self.slow {
-            SendPlan::typing_paced(&self.text, SLOW_TEXT_KEY_HOLD, SLOW_TEXT_KEY_GAP)
+    pub fn plan(&self, target_caps_lock: bool) -> Result<SendPlan, kvm_core::TextPlanError> {
+        let (hold, gap) = if self.slow {
+            (SLOW_TEXT_KEY_HOLD, SLOW_TEXT_KEY_GAP)
         } else {
-            SendPlan::typing(&self.text)
-        }
+            (TEXT_KEY_HOLD, TEXT_KEY_GAP)
+        };
+        let compensate = self.compensate_caps_lock && target_caps_lock;
+        SendPlan::typing_with_options(&self.text, hold, gap, compensate)
     }
 }
 
-/// Caps Lock on the target silently inverts every letter typed here, so warn above the text box.
-fn caps_lock_warning(led: Option<kvm_core::protocol::LedState>, l: Lang) -> Option<&'static str> {
+/// Banner shown above the text box when Caps Lock is ON on the target computer.
+fn caps_lock_notice(
+    led: Option<kvm_core::protocol::LedState>,
+    compensate: bool,
+    l: Lang,
+) -> Option<(Tone, &'static str)> {
     let led = led?;
-    led.caps_lock().then_some(
-        l.t("Caps Lock is ON in the controlled computer: typed letters will arrive in upper case."),
-    )
+    if !led.caps_lock() {
+        return None;
+    }
+    if compensate {
+        Some((
+            Tone::Accent,
+            l.t("Caps Lock is ON in the controlled computer: letter case will be compensated automatically."),
+        ))
+    } else {
+        Some((
+            Tone::Warning,
+            l.t("Caps Lock is ON in the controlled computer: typed letters will arrive with inverted case."),
+        ))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -648,6 +681,13 @@ impl KvmApp {
                             RichText::new(self.t("Ignore OS auto repeat"))
                                 .color(palette.text_muted),
                         );
+                        ui.checkbox(
+                            &mut state.draft.control.sync_lock_keys_on_control,
+                            RichText::new(
+                                self.t("Sync Caps / Num Lock with this computer on control"),
+                            )
+                            .color(palette.text_muted),
+                        );
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(self.t("Mouse mode")).color(palette.text_muted));
@@ -1088,15 +1128,14 @@ impl KvmApp {
 
     fn text_input_body(&mut self, ui: &mut Ui, state: &mut TextInputState, close: &mut bool) {
         let palette = self.theme.palette;
-        if let Some(note) = caps_lock_warning(self.led, self.lang()) {
+        if let Some((tone, note)) =
+            caps_lock_notice(self.led, state.compensate_caps_lock, self.lang())
+        {
+            let color = palette.state_color(tone);
+            let marker = if tone == Tone::Warning { "!" } else { "i" };
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("!").color(palette.warning));
-                ui.label(
-                    RichText::new(note)
-                        .color(palette.warning)
-                        .size(12.0)
-                        .strong(),
-                );
+                ui.label(RichText::new(marker).color(color).strong());
+                ui.label(RichText::new(note).color(color).size(12.0).strong());
             });
             ui.add_space(6.0);
         }
@@ -1160,6 +1199,12 @@ impl KvmApp {
                 .color(palette.text_muted)
                 .size(12.0),
         );
+        ui.checkbox(
+            &mut state.compensate_caps_lock,
+            RichText::new(self.t("Auto-compensate when target Caps Lock is ON"))
+                .color(palette.text_muted)
+                .size(12.0),
+        );
 
         let busy = self.task.shows_progress();
         if busy {
@@ -1212,7 +1257,8 @@ impl KvmApp {
                     )
                     .clicked()
                 {
-                    match state.plan() {
+                    let target_caps = self.led.is_some_and(|led| led.caps_lock());
+                    match state.plan(target_caps) {
                         // Keep the dialog open: its progress bar and cancel button only exist while it is.
                         Ok(plan) => self.run_plan(plan),
                         Err(error) => {
@@ -1781,11 +1827,33 @@ mod tests {
     fn the_text_plan_follows_the_selected_pace() {
         let mut state = TextInputState::default();
         state.set_text("ab".to_string());
-        let fast = state.plan().expect("plan");
+        let fast = state.plan(false).expect("plan");
         state.slow = true;
-        let slow = state.plan().expect("plan");
+        let slow = state.plan(false).expect("plan");
         assert!(slow.duration() > fast.duration());
         assert_eq!(slow.total_steps(), fast.total_steps());
+    }
+
+    #[test]
+    fn the_text_plan_auto_compensates_target_caps_lock_by_default() {
+        let mut state = TextInputState::default();
+        assert!(state.compensate_caps_lock);
+        state.set_text("aA1".to_string());
+
+        let compensated = state.plan(true).expect("plan");
+        // 'a' -> Shift+A, 'A' -> plain A, '1' -> plain 1
+        assert_eq!(
+            compensated.actions()[0].payload.byte(2),
+            modifier::LEFT_SHIFT
+        );
+        assert_eq!(compensated.actions()[2].payload.byte(2), 0);
+        assert_eq!(compensated.actions()[4].payload.byte(2), 0);
+
+        // Disabling compensation sends unadjusted Shift bits.
+        state.compensate_caps_lock = false;
+        let raw = state.plan(true).expect("plan");
+        assert_eq!(raw.actions()[0].payload.byte(2), 0);
+        assert_eq!(raw.actions()[2].payload.byte(2), modifier::LEFT_SHIFT);
     }
 
     #[test]
@@ -1841,13 +1909,21 @@ mod tests {
     }
 
     #[test]
-    fn caps_lock_on_the_target_is_warned_about() {
-        assert!(caps_lock_warning(None, Lang::ENGLISH).is_none());
+    fn caps_lock_on_the_target_shows_compensation_or_warning_notice() {
+        assert!(caps_lock_notice(None, true, Lang::ENGLISH).is_none());
         let off = kvm_core::protocol::LedState::from_raw(0);
-        assert!(caps_lock_warning(Some(off), Lang::ENGLISH).is_none());
+        assert!(caps_lock_notice(Some(off), true, Lang::ENGLISH).is_none());
         let caps = kvm_core::protocol::LedState::from_raw(0b010);
-        assert!(caps_lock_warning(Some(caps), Lang::ENGLISH).is_some());
-        assert!(caps_lock_warning(Some(caps), Lang::CHINESE).is_some());
+        assert_eq!(
+            caps_lock_notice(Some(caps), true, Lang::ENGLISH).map(|(tone, _)| tone),
+            Some(Tone::Accent)
+        );
+        assert_eq!(
+            caps_lock_notice(Some(caps), false, Lang::ENGLISH).map(|(tone, _)| tone),
+            Some(Tone::Warning)
+        );
+        assert!(caps_lock_notice(Some(caps), true, Lang::CHINESE).is_some());
+        assert!(caps_lock_notice(Some(caps), false, Lang::CHINESE).is_some());
     }
 
     #[test]

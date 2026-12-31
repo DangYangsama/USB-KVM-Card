@@ -25,6 +25,16 @@ enum {
 };
 
 static volatile uint8_t keyboard_leds;
+static volatile bool keyboard_leds_dirty;
+
+static void send_keyboard_leds(void)
+{
+    uint8_t reply[KVM_COMMAND_REPORT_SIZE] = {0};
+
+    reply[0] = CMD_KEYBOARD_LEDS;
+    reply[KVM_PAYLOAD_OFFSET] = keyboard_leds;
+    kvm_usb_send_reply(reply);
+}
 
 static void send_mouse_status(void)
 {
@@ -99,14 +109,11 @@ void kvm_handle_command(const uint8_t report[KVM_COMMAND_REPORT_SIZE])
         kvm_usb_send_mouse_relative(payload);
         led_fx_on_mouse_rel(payload);
         break;
-    case CMD_KEYBOARD_LEDS: {
-        uint8_t reply[KVM_COMMAND_REPORT_SIZE] = {0};
+    case CMD_KEYBOARD_LEDS:
         printf("HIDKeyLightsCode: ");
-        reply[0] = CMD_KEYBOARD_LEDS;
-        reply[KVM_PAYLOAD_OFFSET] = keyboard_leds;
-        kvm_usb_send_reply(reply);
+        keyboard_leds_dirty = false;
+        send_keyboard_leds();
         break;
-    }
     case CMD_RESET:
         printf("SYS_ResetExecute: ");
         SYS_ResetExecute();
@@ -133,6 +140,9 @@ void kvm_poll(void)
     if (kvm_usb_reply_ready()) {
         if (kvm_usb_take_protocol_change()) {
             send_mouse_status();
+        } else if (keyboard_leds_dirty) {
+            keyboard_leds_dirty = false;
+            send_keyboard_leds();
         } else {
             uint8_t reply[KVM_COMMAND_REPORT_SIZE] = {0};
             if (usb_switch_take_reply(reply)) {
@@ -146,6 +156,9 @@ void kvm_poll(void)
 
 void kvm_set_keyboard_leds(uint8_t leds)
 {
+    if ((leds & 0x07U) != (keyboard_leds & 0x07U)) {
+        keyboard_leds_dirty = true;
+    }
     keyboard_leds = leds;
     led_fx_on_kbd_leds(leds);
     printf("\r\n[%d] ", leds);

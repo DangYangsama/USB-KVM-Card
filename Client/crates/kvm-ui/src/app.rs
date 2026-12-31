@@ -133,6 +133,8 @@ pub struct KvmApp {
     pub(crate) control: ControlPhase,
     /// The backend hook currently owns the local keyboard.
     keyboard_capture: bool,
+    /// Armed on entering live control when lock-key auto-sync is enabled; runs once.
+    lock_sync_pending: bool,
     pub(crate) task: TaskState,
 
     // Layout
@@ -212,6 +214,7 @@ impl KvmApp {
             control_enabled: false,
             control: ControlPhase::Off,
             keyboard_capture: false,
+            lock_sync_pending: false,
             task: TaskState::default(),
             dialog: Dialog::None,
             dialog_was_open: false,
@@ -592,6 +595,10 @@ impl KvmApp {
                     Reply::LedState(state) => {
                         self.led = Some(state);
                         self.led_query_pending = false;
+                        if self.led_poll_active() {
+                            self.led_poll_next = Some(self.now + LED_POLL_INTERVAL);
+                        }
+                        self.try_sync_lock_keys();
                     }
                     Reply::UsbSwitch(status) => {
                         self.usb_query_pending = false;
@@ -769,25 +776,33 @@ impl KvmApp {
                 PlatformEvent::TaskFinished(outcome) => {
                     // A one-shot task must not grow the Shortcuts card.
                     let shows_progress = self.task.shows_progress();
+                    let silent = self.task.silent;
                     self.task.running = false;
+                    self.task.silent = false;
                     match &outcome {
                         TaskOutcome::Completed { sent, total } => {
                             self.task.sent = *sent;
                             self.task.total = *total;
-                            if shows_progress {
-                                self.task.last_message = Some(self.lang().sent(*sent, *total));
+                            if silent {
+                                self.schedule_led_refresh(LED_LOCK_KEY_DELAY);
+                            } else {
+                                if shows_progress {
+                                    self.task.last_message = Some(self.lang().sent(*sent, *total));
+                                }
+                                self.toast(Tone::Success, self.lang().task_finished(*sent, *total));
                             }
-                            self.toast(Tone::Success, self.lang().task_finished(*sent, *total));
                         }
                         TaskOutcome::Cancelled { sent, total } => {
                             self.task.sent = *sent;
                             self.task.total = *total;
-                            self.task.last_message =
-                                Some(self.lang().cancelled_after(*sent, *total));
-                            self.toast(
-                                Tone::Warning,
-                                self.lang().task_cancelled_after(*sent, *total),
-                            );
+                            if !silent {
+                                self.task.last_message =
+                                    Some(self.lang().cancelled_after(*sent, *total));
+                                self.toast(
+                                    Tone::Warning,
+                                    self.lang().task_cancelled_after(*sent, *total),
+                                );
+                            }
                         }
                         TaskOutcome::Failed {
                             sent,
@@ -796,8 +811,12 @@ impl KvmApp {
                         } => {
                             self.task.sent = *sent;
                             self.task.total = *total;
-                            self.task.last_message = Some(message.clone());
-                            self.toast(Tone::Danger, self.lang().task_failed(message));
+                            if silent {
+                                log::warn!("lock key sync failed: {message}");
+                            } else {
+                                self.task.last_message = Some(message.clone());
+                                self.toast(Tone::Danger, self.lang().task_failed(message));
+                            }
                         }
                     }
                 }
@@ -1099,11 +1118,17 @@ impl KvmApp {
             if next.is_live() {
                 // No local focus may survive while the remote owns the keyboard.
                 surrender_local_focus(ctx);
+                if self.lock_sync_pending {
+                    self.try_sync_lock_keys();
+                }
             }
             return;
         }
         let was_live = self.control.is_live();
         self.control = next;
+        if !next.is_live() {
+            self.lock_sync_pending = false;
+        }
         if was_live || next.is_live() {
             // Leaving control releases everything; entering it starts neutral.
             let released_keys = self.keyboard.release_all();
@@ -1131,13 +1156,51 @@ impl KvmApp {
                 if current != 0 && self.keyboard.set_modifiers(current) {
                     payloads.push(self.keyboard.payload());
                 }
+                if self.config.control.sync_lock_keys_on_control {
+                    self.lock_sync_pending = true;
+                    if self.led.is_none() {
+                        self.refresh_leds();
+                    }
+                }
             }
             self.send_payloads(payloads);
             if next.is_live() {
                 log::info!("remote control live");
+                self.try_sync_lock_keys();
             } else {
                 log::info!("remote control paused: {}", next.label(Lang::ENGLISH));
             }
+        }
+    }
+
+    /// Synchronizes target Caps Lock and Num Lock with the local host once per live entry.
+    fn try_sync_lock_keys(&mut self) {
+        if !self.lock_sync_pending
+            || !self.config.control.sync_lock_keys_on_control
+            || !self.control.is_live()
+            || !self.hid_state.is_ready()
+            || self.task.running
+        {
+            return;
+        }
+        // Defer while a modifier/key is still held (for example Alt during Alt+Tab).
+        if !self.keyboard.is_neutral() {
+            return;
+        }
+        let Some(target) = self.led else {
+            return;
+        };
+        self.lock_sync_pending = false;
+        let Some(host) = self.backend.host_lock_state() else {
+            return;
+        };
+        if let Some(plan) = SendPlan::sync_lock_keys(host, target) {
+            log::info!(
+                "auto-syncing lock keys (host={:#04x}, target={:#04x})",
+                host.raw(),
+                target.raw()
+            );
+            self.run_plan(plan);
         }
     }
 
@@ -1696,7 +1759,9 @@ impl KvmApp {
     }
 
     fn led_poll_active(&self) -> bool {
-        self.config.interface.show_panel || matches!(self.dialog, Dialog::Leds)
+        // The status bar always displays target NUM/CAPS/SCRL LEDs, so keep a low-frequency
+        // fallback poll active even when the side panel is hidden (new firmware pushes actively).
+        self.hid_state.is_ready()
     }
 
     fn usb_poll_active(&self) -> bool {
@@ -1806,6 +1871,7 @@ impl KvmApp {
         self.mouse_query_pending = false;
         self.led_refresh_at = None;
         self.led_poll_next = None;
+        self.lock_sync_pending = false;
         self.usb_refresh_at = None;
         self.usb_poll_next = None;
         self.usb_last_event_seq = None;
@@ -1998,7 +2064,8 @@ impl KvmApp {
             self.toast(Tone::Warning, self.t("Another input task is still running"));
             return;
         }
-        let show_progress = plan.duration() >= TASK_PROGRESS_MIN_DURATION;
+        let silent = matches!(plan.kind(), kvm_core::PlanKind::LockSync);
+        let show_progress = !silent && plan.duration() >= TASK_PROGRESS_MIN_DURATION;
         // The task owns the keyboard: flush state first.
         let mut payloads = Vec::new();
         if self.keyboard.release_all() {
@@ -2008,12 +2075,15 @@ impl KvmApp {
         self.send_payloads(payloads);
         let label = match plan.kind() {
             kvm_core::PlanKind::Text => self.lang().typing(plan.total_steps()),
-            kvm_core::PlanKind::Chord => plan.description().to_string(),
+            kvm_core::PlanKind::Chord | kvm_core::PlanKind::LockSync => {
+                plan.description().to_string()
+            }
         };
         self.task = TaskState {
             label,
             running: true,
             show_progress,
+            silent,
             sent: 0,
             total: plan.total_steps(),
             last_message: None,
@@ -4155,5 +4225,88 @@ mod interaction_tests {
             .commands()
             .iter()
             .any(|c| matches!(c, PlatformCommand::SetAudioMonitor { enabled: false, .. })));
+    }
+
+    #[test]
+    fn lock_key_auto_sync_runs_once_silently_when_enabled() {
+        let mut harness = Harness::new();
+        harness.app.config.control.sync_lock_keys_on_control = true;
+        // Host has Num=ON, Caps=OFF; target has Num=OFF, Caps=ON, Scroll=ON.
+        harness.backend().host_leds = Some(kvm_core::LedState::from_raw(0b001));
+        harness.push(PlatformEvent::HidChanged(LinkState::Ready));
+        harness.push(PlatformEvent::VideoChanged {
+            state: LinkState::Ready,
+            info: Some(VideoInfo {
+                device: "Test Capture".to_string(),
+                actual: VideoMode::new(1280, 720, 30),
+                format: "MJPEG".to_string(),
+            }),
+        });
+        // Entering control before target LEDs arrive arms lock_sync_pending without sending a plan yet.
+        harness.frame(Vec::new());
+        assert_eq!(harness.app.control, ControlPhase::Live);
+        assert!(harness.app.lock_sync_pending);
+        assert!(harness
+            .commands()
+            .iter()
+            .all(|cmd| !matches!(cmd, PlatformCommand::RunPlan(_))));
+
+        // Once the target LED push/reply arrives, a single silent LockSync plan runs.
+        harness.push(PlatformEvent::Reply(Reply::LedState(
+            kvm_core::LedState::from_raw(0b110),
+        )));
+        harness.frame(Vec::new());
+        assert!(!harness.app.lock_sync_pending);
+        let plan = harness
+            .commands()
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                PlatformCommand::RunPlan(plan) => Some(plan),
+                _ => None,
+            })
+            .expect("expected LockSync plan");
+        assert_eq!(plan.kind(), kvm_core::PlanKind::LockSync);
+        assert_eq!(plan.total_steps(), 2);
+        assert_eq!(plan.actions()[0].payload.byte(4), 0x53); // Num Lock
+        assert_eq!(plan.actions()[2].payload.byte(4), 0x39); // Caps Lock
+
+        // Completing a silent LockSync plan must not emit a completion toast.
+        harness.app.toasts.clear();
+        harness.push(PlatformEvent::TaskFinished(TaskOutcome::Completed {
+            sent: 2,
+            total: 2,
+        }));
+        harness.frame(Vec::new());
+        assert!(
+            harness.app.toasts.is_empty(),
+            "silent lock sync should not toast"
+        );
+        assert!(!harness.app.task.running);
+
+        // Even if the target did not change its LEDs, we must not loop.
+        harness.push(PlatformEvent::Reply(Reply::LedState(
+            kvm_core::LedState::from_raw(0b110),
+        )));
+        harness.frame(Vec::new());
+        assert!(harness
+            .commands()
+            .iter()
+            .all(|cmd| !matches!(cmd, PlatformCommand::RunPlan(_))));
+    }
+
+    #[test]
+    fn lock_key_auto_sync_is_disabled_by_default() {
+        let mut harness = Harness::new();
+        assert!(!harness.app.config.control.sync_lock_keys_on_control);
+        harness.backend().host_leds = Some(kvm_core::LedState::from_raw(0b001));
+        harness.make_ready();
+        harness.push(PlatformEvent::Reply(Reply::LedState(
+            kvm_core::LedState::from_raw(0b010),
+        )));
+        harness.frame(Vec::new());
+        assert!(harness
+            .commands()
+            .iter()
+            .all(|cmd| !matches!(cmd, PlatformCommand::RunPlan(_))));
     }
 }

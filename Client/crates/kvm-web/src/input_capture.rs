@@ -160,10 +160,13 @@ mod web {
         captured_keys: Vec<CapturedKey>,
         /// Single-source relative pointer deltas accumulated during Pointer Lock.
         relative_deltas: Vec<egui::Vec2>,
+        /// Latest local host Num/Caps/Scroll Lock state observed from DOM input events.
+        host_lock_state: Option<kvm_core::LedState>,
         on_shutdown_cb: Option<Box<dyn Fn()>>,
         // Retained DOM closures so they are cleanly removed on shutdown/drop.
         on_keydown: Option<Closure<dyn FnMut(KeyboardEvent)>>,
         on_keyup: Option<Closure<dyn FnMut(KeyboardEvent)>>,
+        on_mousedown: Option<Closure<dyn FnMut(MouseEvent)>>,
         on_mousemove: Option<Closure<dyn FnMut(MouseEvent)>>,
         on_pointerlockchange: Option<Closure<dyn FnMut(Event)>>,
         on_pointerlockerror: Option<Closure<dyn FnMut(Event)>>,
@@ -190,9 +193,11 @@ mod web {
                     down_codes: HashSet::new(),
                     captured_keys: Vec::new(),
                     relative_deltas: Vec::new(),
+                    host_lock_state: None,
                     on_shutdown_cb: None,
                     on_keydown: None,
                     on_keyup: None,
+                    on_mousedown: None,
                     on_mousemove: None,
                     on_pointerlockchange: None,
                     on_pointerlockerror: None,
@@ -274,6 +279,10 @@ mod web {
             std::mem::take(&mut self.inner.borrow_mut().relative_deltas)
         }
 
+        pub fn host_lock_state(&self) -> Option<kvm_core::LedState> {
+            self.inner.borrow().host_lock_state
+        }
+
         pub fn shutdown(&self) {
             self.sync_keyboard_lock(false);
             self.set_cursor_lock(false);
@@ -333,6 +342,11 @@ mod web {
                     return;
                 };
                 let mut inner = rc.borrow_mut();
+                inner.host_lock_state = Some(led_state_from_modifiers(
+                    event.get_modifier_state("NumLock"),
+                    event.get_modifier_state("CapsLock"),
+                    event.get_modifier_state("ScrollLock"),
+                ));
                 if !inner.keyboard_capture {
                     return;
                 }
@@ -364,6 +378,11 @@ mod web {
                     return;
                 };
                 let mut inner = rc.borrow_mut();
+                inner.host_lock_state = Some(led_state_from_modifiers(
+                    event.get_modifier_state("NumLock"),
+                    event.get_modifier_state("CapsLock"),
+                    event.get_modifier_state("ScrollLock"),
+                ));
                 let code = event.code();
                 let was_down = inner.down_codes.remove(&code);
                 if !inner.keyboard_capture && !was_down {
@@ -384,6 +403,23 @@ mod web {
             let _ = window.add_event_listener_with_callback_and_bool(
                 "keyup",
                 on_keyup.as_ref().unchecked_ref(),
+                true,
+            );
+
+            // 2b. Capture host lock LEDs on mouse clicks (e.g. clicking video or "Start control").
+            let weak_md = Rc::downgrade(&self.inner);
+            let on_mousedown = Closure::wrap(Box::new(move |event: MouseEvent| {
+                if let Some(rc) = weak_md.upgrade() {
+                    rc.borrow_mut().host_lock_state = Some(led_state_from_modifiers(
+                        event.get_modifier_state("NumLock"),
+                        event.get_modifier_state("CapsLock"),
+                        event.get_modifier_state("ScrollLock"),
+                    ));
+                }
+            }) as Box<dyn FnMut(MouseEvent)>);
+            let _ = window.add_event_listener_with_callback_and_bool(
+                "mousedown",
+                on_mousedown.as_ref().unchecked_ref(),
                 true,
             );
 
@@ -497,6 +533,7 @@ mod web {
             let mut inner = self.inner.borrow_mut();
             inner.on_keydown = Some(on_keydown);
             inner.on_keyup = Some(on_keyup);
+            inner.on_mousedown = Some(on_mousedown);
             inner.on_mousemove = Some(on_mousemove);
             inner.on_pointerlockchange = Some(on_pointerlockchange);
             inner.on_pointerlockerror = Some(on_pointerlockerror);
@@ -518,6 +555,13 @@ mod web {
                 if let Some(cb) = inner.on_keyup.take() {
                     let _ = window.remove_event_listener_with_callback_and_bool(
                         "keyup",
+                        cb.as_ref().unchecked_ref(),
+                        true,
+                    );
+                }
+                if let Some(cb) = inner.on_mousedown.take() {
+                    let _ = window.remove_event_listener_with_callback_and_bool(
+                        "mousedown",
                         cb.as_ref().unchecked_ref(),
                         true,
                     );
@@ -563,6 +607,20 @@ mod web {
                 }
             }
         }
+    }
+
+    fn led_state_from_modifiers(num: bool, caps: bool, scroll: bool) -> kvm_core::LedState {
+        let mut raw = 0u8;
+        if num {
+            raw |= 0b001;
+        }
+        if caps {
+            raw |= 0b010;
+        }
+        if scroll {
+            raw |= 0b100;
+        }
+        kvm_core::LedState::from_raw(raw)
     }
 
     /// Calls `canvas.requestPointerLock({ unadjustedMovement: true })` (disabling OS mouse

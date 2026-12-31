@@ -2,9 +2,14 @@
 
 use std::time::Duration;
 
-use crate::protocol::{neutral_keyboard, Payload};
+use crate::keymap::PhysicalKey;
+use crate::protocol::{keyboard_report, neutral_keyboard, LedState, Payload};
 
 pub const CHORD_HOLD: Duration = Duration::from_millis(100);
+
+pub const LOCK_SYNC_KEY_HOLD: Duration = Duration::from_millis(25);
+
+pub const LOCK_SYNC_KEY_GAP: Duration = Duration::from_millis(25);
 
 pub const TEXT_KEY_HOLD: Duration = Duration::from_millis(10);
 
@@ -40,6 +45,7 @@ pub enum PlanKind {
     #[default]
     Chord,
     Text,
+    LockSync,
 }
 
 impl SendPlan {
@@ -87,6 +93,45 @@ impl SendPlan {
         }
     }
 
+    /// Toggles Num Lock and/or Caps Lock on the target so they match `host`.
+    /// Scroll Lock is intentionally untouched so it never collides with release-key bindings.
+    pub fn sync_lock_keys(host: LedState, target: LedState) -> Option<Self> {
+        let mut keys = Vec::with_capacity(2);
+        if host.num_lock() != target.num_lock() {
+            keys.push(PhysicalKey::NumLock.hid_usage());
+        }
+        if host.caps_lock() != target.caps_lock() {
+            keys.push(PhysicalKey::CapsLock.hid_usage());
+        }
+        if keys.is_empty() {
+            return None;
+        }
+        let mut actions = Vec::with_capacity(keys.len() * 2);
+        for (index, usage) in keys.iter().copied().enumerate() {
+            let press_delay = if index == 0 {
+                Duration::ZERO
+            } else {
+                LOCK_SYNC_KEY_GAP
+            };
+            actions.push(TimedAction {
+                delay: press_delay,
+                payload: keyboard_report(0, [usage, 0, 0, 0, 0, 0]),
+                step: index as u32 + 1,
+            });
+            actions.push(TimedAction {
+                delay: LOCK_SYNC_KEY_HOLD,
+                payload: neutral_keyboard(),
+                step: index as u32 + 1,
+            });
+        }
+        Some(Self {
+            actions,
+            description: "Sync lock keys".to_string(),
+            total_steps: keys.len() as u32,
+            kind: PlanKind::LockSync,
+        })
+    }
+
     /// `text` is normalised first; unsupported characters are rejected.
     pub fn typing(text: &str) -> Result<Self, TextPlanError> {
         Self::typing_paced(text, TEXT_KEY_HOLD, TEXT_KEY_GAP)
@@ -94,6 +139,16 @@ impl SendPlan {
 
     /// Some BIOS/UEFI setups only accept wider hold/gap pairs; see the `SLOW_*` presets.
     pub fn typing_paced(text: &str, hold: Duration, gap: Duration) -> Result<Self, TextPlanError> {
+        Self::typing_with_options(text, hold, gap, false)
+    }
+
+    /// Builds a typing plan with explicit pacing and optional target Caps Lock compensation.
+    pub fn typing_with_options(
+        text: &str,
+        hold: Duration,
+        gap: Duration,
+        compensate_caps_lock: bool,
+    ) -> Result<Self, TextPlanError> {
         let chars = crate::text::normalized_chars(text);
         if chars.len() > MAX_TEXT_CHARS {
             return Err(TextPlanError::TooLong(chars.len()));
@@ -104,7 +159,8 @@ impl SendPlan {
         }
         let mut actions = Vec::with_capacity(chars.len() * 2);
         for (index, ch) in chars.iter().copied().enumerate() {
-            let key = crate::text::key_for_char(ch).expect("prechecked");
+            let key = crate::text::key_for_char_with_caps_lock(ch, compensate_caps_lock)
+                .expect("prechecked");
             let press_delay = if index == 0 { Duration::ZERO } else { gap };
             actions.push(TimedAction {
                 delay: press_delay,
@@ -334,5 +390,54 @@ mod tests {
         player.poll(Duration::ZERO);
         assert_eq!(player.cancel(), Some(neutral_keyboard()));
         assert!(player.poll(Duration::from_secs(1)).is_empty());
+    }
+
+    #[test]
+    fn typing_with_caps_lock_compensation_flips_letter_shift_only() {
+        let plan =
+            SendPlan::typing_with_options("aA1!", TEXT_KEY_HOLD, TEXT_KEY_GAP, true).expect("plan");
+        // 'a' -> Shift+A, 'A' -> plain A, '1' -> plain 1, '!' -> Shift+1
+        let presses: Vec<(u8, u8)> = plan
+            .actions()
+            .iter()
+            .step_by(2)
+            .map(|action| (action.payload.byte(2), action.payload.byte(4)))
+            .collect();
+        assert_eq!(
+            presses,
+            vec![
+                (modifier::LEFT_SHIFT, 0x04),
+                (0, 0x04),
+                (0, 0x1E),
+                (modifier::LEFT_SHIFT, 0x1E),
+            ]
+        );
+    }
+
+    #[test]
+    fn lock_sync_plan_toggles_only_mismatched_num_and_caps() {
+        // Matching Num/Caps (even if Scroll differs) produces no plan.
+        assert!(
+            SendPlan::sync_lock_keys(LedState::from_raw(0b001), LedState::from_raw(0b101))
+                .is_none()
+        );
+
+        // Mismatched Caps only -> toggles Caps Lock (0x39).
+        let caps_only =
+            SendPlan::sync_lock_keys(LedState::from_raw(0b000), LedState::from_raw(0b010))
+                .expect("caps plan");
+        assert_eq!(caps_only.kind(), PlanKind::LockSync);
+        assert_eq!(caps_only.total_steps(), 1);
+        assert_eq!(caps_only.actions().len(), 2);
+        assert_eq!(caps_only.actions()[0].payload.byte(4), 0x39);
+        assert_eq!(caps_only.actions()[1].payload, neutral_keyboard());
+
+        // Both Num and Caps mismatch -> toggles Num (0x53) then Caps (0x39).
+        let both = SendPlan::sync_lock_keys(LedState::from_raw(0b011), LedState::from_raw(0b000))
+            .expect("both plan");
+        assert_eq!(both.total_steps(), 2);
+        assert_eq!(both.actions().len(), 4);
+        assert_eq!(both.actions()[0].payload.byte(4), 0x53);
+        assert_eq!(both.actions()[2].payload.byte(4), 0x39);
     }
 }
