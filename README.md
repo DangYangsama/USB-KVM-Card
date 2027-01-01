@@ -82,6 +82,16 @@ cargo run --release -p kvm-desktop
 
 `MS2109/ms2109-pro.bin` 是烧录给 MS2109 HDMI 采集芯片的 2 KB EEPROM 固件，来自 [matiaspl/ms2109-pro](https://github.com/matiaspl/ms2109-pro) 的 commit [`01307307acbf5ee5aa6a49ae6ad1de27dfd1b817`](https://github.com/matiaspl/ms2109-pro/commit/01307307acbf5ee5aa6a49ae6ad1de27dfd1b817)。
 
+### 5. Board2 PCB 硬件自环测试工具（Windows）
+
+`Client/crates/kvm-selftest` 是面向 Board2 量产固件的单机自环测试 CLI（`kvm-selftest.exe`），覆盖双 `CH334F` 枚举、HDMI 视音频闭环、双口 HID 键鼠与 LED、PER USB 1 GiB 无缓冲双侧压测、`U8 (LM73100)` 防倒灌、WS2812B 四色自检、DataFlash 跨复位持久化与可选 UART1 启动校验：
+
+```powershell
+cd Client
+cargo build --release -p kvm-selftest
+.\target\release\kvm-selftest.exe --board-id B2-001
+```
+
 ## 使用
 
 1. 目标机 HDMI 输出接入 USB 采集卡，采集卡接入本机。
@@ -103,7 +113,8 @@ cargo run --release -p kvm-desktop
 │   ├── crates/kvm-core/       协议、键鼠状态机、几何与配置（无 UI/OS 依赖）
 │   ├── crates/kvm-ui/         egui 界面与交互
 │   ├── crates/kvm-desktop/    Windows 桌面入口：hidapi、Media Foundation 采集、本地持久化
-│   └── crates/kvm-web/        浏览器 WebAssembly 入口：WebHID、WebGL2 零拷贝视频、音频监听、PWA
+│   ├── crates/kvm-web/        浏览器 WebAssembly 入口：WebHID、WebGL2 零拷贝视频、音频监听、PWA
+│   └── crates/kvm-selftest/   Board2 单机 PCB 硬件自环测试工具（Windows CLI，`kvm-selftest.exe`）
 ├── MS2109/                    MS2109 采集芯片 EEPROM 固件（ms2109-pro.bin）
 └── .github/workflows/         CI（client.yml）、GitHub Pages（web-pages.yml）与打 tag 发版（release.yml）
 ```

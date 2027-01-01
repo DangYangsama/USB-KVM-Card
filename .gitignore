@@ -15,6 +15,7 @@ logs*.txt
 argcheck.txt
 Client/docs/*-probe.png
 Client/docs/*-debug.png
+test-reports/
 
 # Python leftovers
 __pycache__/

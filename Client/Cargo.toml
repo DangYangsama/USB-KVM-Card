@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/kvm-core", "crates/kvm-ui", "crates/kvm-desktop", "crates/kvm-web"]
+members = [
+    "crates/kvm-core",
+    "crates/kvm-ui",
+    "crates/kvm-desktop",
+    "crates/kvm-web",
+    "crates/kvm-selftest",
+]
 
 [workspace.package]
 version = "2.2.0"

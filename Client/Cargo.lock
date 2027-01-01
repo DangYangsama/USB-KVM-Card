@@ -1295,6 +1295,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kvm-selftest"
+version = "2.2.0"
+dependencies = [
+ "env_logger",
+ "hidapi",
+ "kvm-core",
+ "log",
+ "nokhwa",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "kvm-ui"
 version = "2.2.0"
 dependencies = [
