@@ -246,6 +246,75 @@ impl Default for AudioPrefs {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenshotAction {
+    /// Save directly into the configured folder without showing a save dialog.
+    #[default]
+    QuickSave,
+    /// Copy the screenshot image directly to the system clipboard.
+    CopyToClipboard,
+    /// Open a Save As dialog every time.
+    SaveAs,
+}
+
+impl ScreenshotAction {
+    pub const ALL: [Self; 3] = [Self::QuickSave, Self::CopyToClipboard, Self::SaveAs];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::QuickSave => "Quick save (no dialog)",
+            Self::CopyToClipboard => "Copy to clipboard",
+            Self::SaveAs => "Save dialog",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingFormatPref {
+    #[default]
+    Auto,
+    Mp4,
+    Webm,
+}
+
+impl RecordingFormatPref {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Mp4, Self::Webm];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Mp4 => "MP4",
+            Self::Webm => "WebM",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CapturePrefs {
+    /// Default action when clicking the toolbar screenshot button.
+    pub screenshot_action: ScreenshotAction,
+    /// Optional custom directory for quick-saved screenshots and recordings (`None` uses default).
+    pub save_dir: Option<String>,
+    /// Include capture-card audio when recording video.
+    pub record_audio: bool,
+    /// Preferred video recording container format (WebM/MP4 on Web; MP4 on desktop).
+    pub recording_format: RecordingFormatPref,
+}
+
+impl Default for CapturePrefs {
+    fn default() -> Self {
+        Self {
+            screenshot_action: ScreenshotAction::QuickSave,
+            save_dir: None,
+            record_audio: true,
+            recording_format: RecordingFormatPref::Auto,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InterfacePrefs {
     pub theme: ThemePref,
@@ -274,6 +343,8 @@ pub struct Config {
     #[serde(default)]
     pub audio: AudioPrefs,
     #[serde(default)]
+    pub capture: CapturePrefs,
+    #[serde(default)]
     pub control: ControlPrefs,
     #[serde(default)]
     pub interface: InterfacePrefs,
@@ -287,6 +358,7 @@ impl Default for Config {
             schema_version: SCHEMA_VERSION,
             video: VideoPrefs::default(),
             audio: AudioPrefs::default(),
+            capture: CapturePrefs::default(),
             control: ControlPrefs::default(),
             interface: InterfacePrefs::default(),
             presets: default_presets(),
@@ -328,6 +400,16 @@ impl Config {
         if !(0.0..=1.0).contains(&self.audio.volume) {
             return Err(ConfigError::Invalid(
                 "audio volume must be between 0.0 and 1.0".to_string(),
+            ));
+        }
+        if self
+            .capture
+            .save_dir
+            .as_deref()
+            .is_some_and(|dir| dir.contains('\0'))
+        {
+            return Err(ConfigError::Invalid(
+                "capture save directory contains an invalid NUL character".to_string(),
             ));
         }
         if !(PANEL_WIDTH_MIN..=PANEL_WIDTH_MAX).contains(&self.interface.panel_width) {
@@ -605,6 +687,32 @@ mod tests {
         config.audio.volume = 1.1;
         assert!(matches!(config.validate(), Err(ConfigError::Invalid(_))));
         config.audio.volume = f32::NAN;
+        assert!(matches!(config.validate(), Err(ConfigError::Invalid(_))));
+    }
+
+    #[test]
+    fn capture_prefs_default_for_legacy_configs_and_round_trip() {
+        let legacy = r#"{"schema_version":1}"#;
+        let parsed = Config::from_json(legacy).expect("legacy config without capture");
+        assert_eq!(parsed.capture, CapturePrefs::default());
+        assert_eq!(
+            parsed.capture.screenshot_action,
+            ScreenshotAction::QuickSave
+        );
+        assert!(parsed.capture.record_audio);
+        assert_eq!(parsed.capture.recording_format, RecordingFormatPref::Auto);
+        assert_eq!(parsed.capture.save_dir, None);
+
+        let mut config = Config::default();
+        config.capture.screenshot_action = ScreenshotAction::CopyToClipboard;
+        config.capture.save_dir = Some(r"D:\Captures\KVM".to_string());
+        config.capture.record_audio = false;
+        config.capture.recording_format = RecordingFormatPref::Webm;
+        let text = config.to_json().expect("serialise");
+        let reloaded = Config::from_json(&text).expect("parse");
+        assert_eq!(reloaded.capture, config.capture);
+
+        config.capture.save_dir = Some("bad\0dir".to_string());
         assert!(matches!(config.validate(), Err(ConfigError::Invalid(_))));
     }
 }

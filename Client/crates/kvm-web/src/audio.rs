@@ -357,6 +357,76 @@ mod web {
             self.stop_monitoring(false);
         }
 
+        /// Returns audio tracks exclusively owned by the caller for recording.
+        ///
+        /// If audio monitoring is already active, clones the live track(s) so muting or
+        /// unmuting local monitoring mid-recording never interrupts the recorder. Otherwise
+        /// opens the preferred / paired capture audio input with raw stereo constraints.
+        pub async fn acquire_recording_audio_tracks(
+            &self,
+            device_index: Option<u32>,
+            active_video_group_id: Option<String>,
+        ) -> Result<Vec<MediaStreamTrack>, String> {
+            // Fast path: clone from already-active monitoring stream.
+            if let Some(stream) = self.inner.borrow().stream.clone() {
+                let mut cloned = Vec::new();
+                for item in stream.get_audio_tracks().iter() {
+                    if let Ok(track) = item.dyn_into::<MediaStreamTrack>() {
+                        cloned.push(track.clone());
+                    }
+                }
+                if !cloned.is_empty() {
+                    return Ok(cloned);
+                }
+            }
+
+            let media_devices = get_media_devices().ok_or_else(|| {
+                "navigator.mediaDevices is unavailable for capture audio".to_string()
+            })?;
+
+            if let Ok(entries) = enumerate_audio_inputs(&media_devices).await {
+                let ui_list: Vec<AudioDevice> =
+                    entries.iter().map(AudioDeviceEntry::to_ui).collect();
+                let mut inner = self.inner.borrow_mut();
+                inner.devices = entries;
+                inner.bus.push(PlatformEvent::AudioDevices(ui_list));
+            }
+
+            let chosen = {
+                let inner = self.inner.borrow();
+                choose_audio_device(
+                    &inner.devices,
+                    device_index,
+                    active_video_group_id.as_deref(),
+                )
+                .cloned()
+            };
+
+            let constraints =
+                build_audio_constraints(chosen.as_ref().map(|d| d.device_id.as_str()));
+            let promise = media_devices
+                .get_user_media_with_constraints(&constraints)
+                .map_err(|err| format_js_error("Audio getUserMedia failed", &err))?;
+            let stream_val = JsFuture::from(promise)
+                .await
+                .map_err(|err| format_js_error("Capture audio permission or open failed", &err))?;
+            let stream = stream_val
+                .dyn_into::<MediaStream>()
+                .map_err(|_| "Unexpected audio MediaStream".to_string())?;
+
+            let mut tracks = Vec::new();
+            for item in stream.get_audio_tracks().iter() {
+                if let Ok(track) = item.dyn_into::<MediaStreamTrack>() {
+                    tracks.push(track);
+                }
+            }
+            if tracks.is_empty() {
+                stop_media_stream(&stream);
+                return Err("Audio stream contained no audio track".to_string());
+            }
+            Ok(tracks)
+        }
+
         fn stop_monitoring(&self, emit_event: bool) {
             let mut inner = self.inner.borrow_mut();
             inner.generation = inner.generation.wrapping_add(1);

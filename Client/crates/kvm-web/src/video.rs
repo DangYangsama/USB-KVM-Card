@@ -233,6 +233,21 @@ mod web {
             self.inner.borrow().video_el.clone()
         }
 
+        /// Active `getUserMedia` video `MediaStream`, used by `recorder.rs` for zero-copy MediaRecorder.
+        pub fn active_stream(&self) -> Option<MediaStream> {
+            self.inner.borrow().stream.clone()
+        }
+
+        /// Current video frame dimensions `(width, height)`, if a frame has been received.
+        pub fn active_resolution(&self) -> Option<(u32, u32)> {
+            let inner = self.inner.borrow();
+            if inner.frame_width > 0 && inner.frame_height > 0 {
+                Some((inner.frame_width, inner.frame_height))
+            } else {
+                None
+            }
+        }
+
         fn install_device_change_listener(&self) {
             let Some(media_devices) = get_media_devices() else {
                 log::warn!("navigator.mediaDevices is unavailable; skipping devicechange listener");

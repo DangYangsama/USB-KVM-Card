@@ -12,6 +12,7 @@ mod hid;
 mod input_capture;
 mod plans;
 mod platform;
+mod recorder;
 mod screenshot;
 mod video;
 

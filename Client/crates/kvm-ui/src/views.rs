@@ -4,14 +4,14 @@ use egui::{
     Align2, Color32, Context, CornerRadius, CursorIcon, FontId, Margin, Pos2, Rect, RichText,
     Sense, Stroke, StrokeKind, Vec2,
 };
-use kvm_core::config::MouseModePref;
+use kvm_core::config::{MouseModePref, RecordingFormatPref, ScreenshotAction};
 use kvm_core::geometry;
 use kvm_core::UsbSwitchMode;
 
 use crate::app::KvmApp;
 use crate::commands::{PlatformCommand, SystemTool};
 use crate::dialogs::{ChordState, Dialog};
-use crate::state::{ControlPhase, PauseReason, Tone};
+use crate::state::{ControlPhase, PauseReason, RecordingState, Tone};
 use crate::theme::Theme;
 use crate::widgets::{self, Icon};
 
@@ -118,19 +118,207 @@ impl KvmApp {
                             self.save_config();
                         }
                         let camera_enabled = self.texture.is_some() && !self.screenshot_pending;
+                        let screenshot_tip = format!(
+                            "{}\n{}",
+                            match self.config.capture.screenshot_action {
+                                ScreenshotAction::QuickSave => {
+                                    self.t("Quick screenshot (auto-save without dialog)")
+                                }
+                                ScreenshotAction::CopyToClipboard => {
+                                    self.t("Copy screenshot to clipboard")
+                                }
+                                ScreenshotAction::SaveAs => {
+                                    self.t("Save screenshot as…")
+                                }
+                            },
+                            self.t("Right-click for more screenshot options")
+                        );
+                        let camera_response = ui
+                            .add_enabled_ui(camera_enabled, |ui| {
+                                widgets::icon_button(
+                                    ui,
+                                    &theme,
+                                    Icon::Camera,
+                                    &screenshot_tip,
+                                    false,
+                                )
+                            })
+                            .inner;
+                        if camera_response.clicked() {
+                            self.request_screenshot();
+                        }
+                        let default_action = self.config.capture.screenshot_action;
+                        let has_capture_dir = self.capabilities.capture_directory;
+                        camera_response.context_menu(|ui| {
+                            ui.set_min_width(224.0);
+                            if ui
+                                .add_enabled(
+                                    camera_enabled,
+                                    egui::Button::new(self.t("Quick save (no dialog)")),
+                                )
+                                .clicked()
+                            {
+                                self.request_screenshot_with(ScreenshotAction::QuickSave);
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    camera_enabled,
+                                    egui::Button::new(self.t("Copy screenshot to clipboard")),
+                                )
+                                .clicked()
+                            {
+                                self.request_screenshot_with(ScreenshotAction::CopyToClipboard);
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    camera_enabled,
+                                    egui::Button::new(self.t("Save screenshot as…")),
+                                )
+                                .clicked()
+                            {
+                                self.request_screenshot_with(ScreenshotAction::SaveAs);
+                                ui.close();
+                            }
+                            ui.separator();
+                            ui.label(
+                                RichText::new(self.t("Default click action"))
+                                    .color(palette.text_dim)
+                                    .size(11.0),
+                            );
+                            for action in ScreenshotAction::ALL {
+                                if ui
+                                    .selectable_label(
+                                        default_action == action,
+                                        self.t(action.label()),
+                                    )
+                                    .clicked()
+                                {
+                                    self.set_screenshot_action(action);
+                                    ui.close();
+                                }
+                            }
+                            if has_capture_dir {
+                                ui.separator();
+                                if ui.button(self.t("Choose save folder…")).clicked() {
+                                    self.pick_capture_directory();
+                                    ui.close();
+                                }
+                                if ui.button(self.t("Open save folder")).clicked() {
+                                    self.open_capture_directory();
+                                    ui.close();
+                                }
+                            }
+                        });
+
                         ui.add_enabled_ui(camera_enabled, |ui| {
                             if widgets::icon_button(
                                 ui,
                                 &theme,
-                                Icon::Camera,
-                                self.t("Save a screenshot of the video"),
+                                Icon::Copy,
+                                self.t("Copy screenshot to clipboard"),
                                 false,
                             )
                             .clicked()
                             {
-                                self.request_screenshot();
+                                self.request_screenshot_with(ScreenshotAction::CopyToClipboard);
                             }
                         });
+
+                        if self.capabilities.video_recording {
+                            let is_recording = self.recording.active;
+                            let record_enabled = is_recording
+                                || (self.video_state.is_ready()
+                                    && self.texture.is_some()
+                                    && !self.recording.pending);
+                            let timer_text = is_recording.then(|| {
+                                RecordingState::format_duration(
+                                    self.recording.elapsed_secs(self.now),
+                                )
+                            });
+                            let record_tip = if is_recording {
+                                let fmt = self.recording.format.as_deref().unwrap_or("Video");
+                                format!(
+                                    "{}\n{}",
+                                    self.lang()
+                                        .recording_active_tip(fmt, self.recording.with_audio),
+                                    self.t("Click to stop and save recording")
+                                )
+                            } else {
+                                format!(
+                                    "{}\n{}",
+                                    self.t("Record audio and video"),
+                                    self.t("Right-click for recording options")
+                                )
+                            };
+                            let record_response = ui
+                                .add_enabled_ui(record_enabled, |ui| {
+                                    widgets::recording_button(
+                                        ui,
+                                        &theme,
+                                        is_recording,
+                                        timer_text.as_deref(),
+                                        &record_tip,
+                                    )
+                                })
+                                .inner;
+                            if record_response.clicked() {
+                                self.toggle_recording();
+                            }
+                            let mut record_audio = self.config.capture.record_audio;
+                            let selected_format = self.config.capture.recording_format;
+                            let can_pick_format = self.capabilities.recording_format_selection;
+                            record_response.context_menu(|ui| {
+                                ui.set_min_width(220.0);
+                                if ui
+                                    .add_enabled(
+                                        !is_recording,
+                                        egui::Checkbox::new(
+                                            &mut record_audio,
+                                            self.t("Include capture audio"),
+                                        ),
+                                    )
+                                    .changed()
+                                {
+                                    self.set_record_audio(record_audio);
+                                }
+                                if can_pick_format {
+                                    ui.separator();
+                                    ui.label(
+                                        RichText::new(self.t("Recording format"))
+                                            .color(palette.text_dim)
+                                            .size(11.0),
+                                    );
+                                    for fmt in RecordingFormatPref::ALL {
+                                        if ui
+                                            .add_enabled(
+                                                !is_recording,
+                                                egui::Button::selectable(
+                                                    selected_format == fmt,
+                                                    self.t(fmt.label()),
+                                                ),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.set_recording_format(fmt);
+                                            ui.close();
+                                        }
+                                    }
+                                }
+                                if has_capture_dir {
+                                    ui.separator();
+                                    if ui.button(self.t("Choose save folder…")).clicked() {
+                                        self.pick_capture_directory();
+                                        ui.close();
+                                    }
+                                    if ui.button(self.t("Open save folder")).clicked() {
+                                        self.open_capture_directory();
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
                         if self.capabilities.audio_monitoring {
                             let audio_active = self.audio_state.active;
                             let tip = if audio_active {
@@ -970,6 +1158,23 @@ impl KvmApp {
                     label,
                     chip_color,
                 );
+
+                if self.recording.active {
+                    let duration =
+                        RecordingState::format_duration(self.recording.elapsed_secs(self.now));
+                    let text = if let Some(fmt) = &self.recording.format {
+                        format!("● REC {duration} · {fmt}")
+                    } else {
+                        format!("● REC {duration}")
+                    };
+                    chip(
+                        &painter,
+                        inner.right_top() + Vec2::new(-12.0, 12.0),
+                        Align2::RIGHT_TOP,
+                        &text,
+                        palette.danger,
+                    );
+                }
 
                 if let Some(info) = &self.video_info {
                     let text = format!(

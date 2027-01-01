@@ -12,6 +12,9 @@ pub const fn web_capabilities() -> PlatformCapabilities {
         hid_user_gesture: true,
         keyboard_lock_in_fullscreen: true,
         audio_monitoring: true,
+        capture_directory: false,
+        video_recording: true,
+        recording_format_selection: true,
     }
 }
 
@@ -31,6 +34,7 @@ mod web {
     use crate::hid::WebHidService;
     use crate::input_capture::WebInputCapture;
     use crate::plans::WebPlanRunner;
+    use crate::recorder::{WebRecorderService, WebRecordingRequest};
     use crate::screenshot;
     use crate::video::WebVideoService;
 
@@ -47,6 +51,7 @@ mod web {
         plans: WebPlanRunner,
         video: WebVideoService,
         audio: WebAudioService,
+        recorder: WebRecorderService,
         config: WebConfigWriter,
         input: WebInputCapture,
         shutting_down: bool,
@@ -62,6 +67,7 @@ mod web {
             let plans = WebPlanRunner::new(bus.clone(), hid.clone());
             let video = WebVideoService::new(bus.clone());
             let audio = WebAudioService::new(bus.clone());
+            let recorder = WebRecorderService::new(bus.clone());
             let config = WebConfigWriter::new(loaded.origin.protection(), bus.clone());
             let input = WebInputCapture::install(bus.clone(), canvas);
 
@@ -73,10 +79,12 @@ mod web {
 
             // Release held HID keys and stop media tracks if the browser tab is closed/reloaded.
             let hid_for_unload = hid.clone();
+            let recorder_for_unload = recorder.clone();
             let audio_for_unload = audio.clone();
             let video_for_unload = video.clone();
             input.set_unload_hook(move || {
                 hid_for_unload.shutdown_release();
+                recorder_for_unload.shutdown();
                 audio_for_unload.shutdown();
                 video_for_unload.shutdown();
             });
@@ -91,6 +99,7 @@ mod web {
                 plans,
                 video,
                 audio,
+                recorder,
                 config,
                 input,
                 shutting_down: false,
@@ -104,6 +113,7 @@ mod web {
             }
             self.shutting_down = true;
             self.plans.shutdown();
+            self.recorder.shutdown();
             self.audio.shutdown();
             self.video.shutdown();
             self.hid.shutdown_release();
@@ -132,9 +142,13 @@ mod web {
                     device_name,
                 } => self.video.list_modes(device_index, device_name),
                 PlatformCommand::ConnectVideo { device, mode, .. } => {
+                    self.recorder.stop();
                     self.video.connect(device, mode);
                 }
-                PlatformCommand::DisconnectVideo => self.video.disconnect(),
+                PlatformCommand::DisconnectVideo => {
+                    self.recorder.stop();
+                    self.video.disconnect();
+                }
                 PlatformCommand::RefreshAudioDevices => self.audio.refresh_devices(),
                 PlatformCommand::SetAudioMonitor {
                     enabled,
@@ -147,12 +161,37 @@ mod web {
                 }
                 PlatformCommand::RunPlan(plan) => self.plans.run(*plan),
                 PlatformCommand::CancelPlan => self.plans.cancel(),
-                PlatformCommand::Screenshot => {
+                PlatformCommand::Screenshot(target) => {
                     screenshot::capture_video_png(
                         self.video.active_video_element(),
+                        target,
                         self.bus.clone(),
                     );
                 }
+                PlatformCommand::PickCaptureDirectory
+                | PlatformCommand::OpenCaptureDirectory { .. } => {
+                    // Hidden by `capabilities().capture_directory == false`.
+                }
+                PlatformCommand::StartRecording {
+                    include_audio,
+                    audio_device_index,
+                    format,
+                    ..
+                } => {
+                    let stream = self.video.active_stream();
+                    let resolution = self.video.active_resolution();
+                    let group_id = self.video.active_group_id();
+                    self.recorder.start(WebRecordingRequest {
+                        video_stream: stream,
+                        resolution,
+                        audio: self.audio.clone(),
+                        active_video_group_id: group_id,
+                        include_audio,
+                        audio_device_index,
+                        format,
+                    });
+                }
+                PlatformCommand::StopRecording => self.recorder.stop(),
                 PlatformCommand::SaveConfig(config) => self.config.save(&config, false),
                 PlatformCommand::SaveConfigExplicit(config) => self.config.save(&config, true),
                 PlatformCommand::ImportJsonConfig => self.config.import_json(),
@@ -209,5 +248,8 @@ mod tests {
         assert!(caps.hid_user_gesture);
         assert!(caps.keyboard_lock_in_fullscreen);
         assert!(caps.audio_monitoring);
+        assert!(!caps.capture_directory);
+        assert!(caps.video_recording);
+        assert!(caps.recording_format_selection);
     }
 }

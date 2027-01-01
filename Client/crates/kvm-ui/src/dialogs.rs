@@ -2,9 +2,9 @@
 
 use egui::{Context, CornerRadius, FontId, RichText, Stroke, Ui, Vec2};
 use kvm_core::config::{
-    Config, LanguagePref, MigrationReport, MouseModePref, ReleaseKey, ThemePref, VideoFormatPref,
-    VideoPrefs, MAX_PRESETS, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN, RELATIVE_SENSITIVITY_MAX,
-    RELATIVE_SENSITIVITY_MIN,
+    Config, LanguagePref, MigrationReport, MouseModePref, RecordingFormatPref, ReleaseKey,
+    ScreenshotAction, ThemePref, VideoFormatPref, VideoPrefs, MAX_PRESETS, PANEL_WIDTH_MAX,
+    PANEL_WIDTH_MIN, RELATIVE_SENSITIVITY_MAX, RELATIVE_SENSITIVITY_MIN,
 };
 use kvm_core::plan::{
     PlanPlayer, SendPlan, MAX_TEXT_CHARS, SLOW_TEXT_KEY_GAP, SLOW_TEXT_KEY_HOLD, TEXT_KEY_GAP,
@@ -634,6 +634,145 @@ impl KvmApp {
                             );
                         });
                 }
+
+                ui.add_space(10.0);
+
+                widgets::section_heading(ui, &theme, self.t("Capture & Recording"), None);
+                egui::Frame::NONE
+                    .fill(palette.surface)
+                    .stroke(egui::Stroke::new(1.0, palette.border_soft))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(self.t("Screenshot click")).color(palette.text_muted),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    egui::ComboBox::from_id_salt("settings-screenshot-action")
+                                        .selected_text(
+                                            self.t(state.draft.capture.screenshot_action.label()),
+                                        )
+                                        .width(220.0)
+                                        .show_ui(ui, |ui| {
+                                            for action in ScreenshotAction::ALL {
+                                                if ui
+                                                    .selectable_label(
+                                                        state.draft.capture.screenshot_action
+                                                            == action,
+                                                        self.t(action.label()),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    state.draft.capture.screenshot_action = action;
+                                                }
+                                            }
+                                        });
+                                },
+                            );
+                        });
+
+                        if self.capabilities.capture_directory {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(self.t("Save folder")).color(palette.text_muted),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if small_button(ui, &theme, self.t("Open")).clicked() {
+                                            self.backend_send(
+                                                PlatformCommand::OpenCaptureDirectory {
+                                                    save_dir: state.draft.capture.save_dir.clone(),
+                                                },
+                                            );
+                                        }
+                                        if state.draft.capture.save_dir.is_some()
+                                            && small_button(ui, &theme, self.t("Reset")).clicked()
+                                        {
+                                            state.draft.capture.save_dir = None;
+                                        }
+                                        if small_button(ui, &theme, self.t("Choose…")).clicked() {
+                                            self.pick_capture_directory();
+                                        }
+                                    },
+                                );
+                            });
+                            let dir_text = state
+                                .draft
+                                .capture
+                                .save_dir
+                                .as_deref()
+                                .unwrap_or(self.t("Default (Pictures/KVM-Card)"));
+                            ui.label(
+                                RichText::new(dir_text)
+                                    .font(egui::FontId::monospace(10.5))
+                                    .color(palette.text_dim),
+                            );
+                        }
+
+                        if self.capabilities.video_recording {
+                            ui.add_space(6.0);
+                            widgets::hairline(ui, &palette);
+                            ui.add_space(4.0);
+                            ui.checkbox(
+                                &mut state.draft.capture.record_audio,
+                                RichText::new(self.t("Include capture audio when recording"))
+                                    .color(palette.text_muted),
+                            );
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(self.t("Recording format"))
+                                        .color(palette.text_muted),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if self.capabilities.recording_format_selection {
+                                            for format in RecordingFormatPref::ALL.into_iter().rev()
+                                            {
+                                                if ui
+                                                    .selectable_label(
+                                                        state.draft.capture.recording_format
+                                                            == format,
+                                                        self.t(format.label()),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    state.draft.capture.recording_format = format;
+                                                }
+                                            }
+                                        } else {
+                                            ui.label(
+                                                RichText::new("MP4 (H.264 / AAC)")
+                                                    .font(egui::FontId::proportional(11.0))
+                                                    .color(palette.text_dim),
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(2.0);
+                            let note = if self.capabilities.capture_directory {
+                                self.t("Quick screenshots and recordings are saved automatically \
+                                     without a dialog into the folder above.")
+                            } else {
+                                self.t(
+                                    "Recordings use the browser's native MediaRecorder and export \
+                                     as MP4 or WebM when stopped.",
+                                )
+                            };
+                            ui.label(
+                                RichText::new(note)
+                                    .font(egui::FontId::proportional(10.5))
+                                    .color(palette.text_dim),
+                            );
+                        }
+                    });
 
                 ui.add_space(10.0);
 

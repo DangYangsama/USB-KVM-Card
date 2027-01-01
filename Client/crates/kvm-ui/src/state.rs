@@ -65,6 +65,52 @@ pub struct AudioState {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RecordingState {
+    pub active: bool,
+    pub pending: bool,
+    pub started_at: Option<f64>,
+    pub format: Option<String>,
+    pub with_audio: bool,
+    pub last_saved: Option<String>,
+}
+
+impl RecordingState {
+    pub fn elapsed_secs(&self, now: f64) -> u64 {
+        match (self.active, self.started_at) {
+            (true, Some(start)) if now >= start => (now - start).floor() as u64,
+            _ => 0,
+        }
+    }
+
+    pub fn format_duration(secs: u64) -> String {
+        let hours = secs / 3600;
+        let minutes = (secs % 3600) / 60;
+        let seconds = secs % 60;
+        if hours > 0 {
+            format!("{hours:02}:{minutes:02}:{seconds:02}")
+        } else {
+            format!("{minutes:02}:{seconds:02}")
+        }
+    }
+
+    pub fn format_bytes(bytes: u64) -> String {
+        const KB: f64 = 1024.0;
+        const MB: f64 = 1024.0 * 1024.0;
+        const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+        let size = bytes as f64;
+        if size >= GB {
+            format!("{:.2} GB", size / GB)
+        } else if size >= MB {
+            format!("{:.1} MB", size / MB)
+        } else if size >= KB {
+            format!("{:.0} KB", size / KB)
+        } else {
+            format!("{bytes} B")
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoMode {
     pub width: u32,

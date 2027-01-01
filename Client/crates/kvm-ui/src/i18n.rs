@@ -438,6 +438,53 @@ static ZH_TABLE: &[(&str, &str)] = &[
         "WebHID requires a Chromium browser (Chrome / Edge)",
         "WebHID 需要 Chromium 内核浏览器（Chrome / Edge）",
     ),
+    ("Quick save (no dialog)", "快速保存（免弹窗）"),
+    ("Copy to clipboard", "复制到剪贴板"),
+    ("Save dialog", "弹窗另存为"),
+    ("MP4", "MP4"),
+    ("WebM", "WebM"),
+    ("Screenshot copied to clipboard", "截图已复制到剪贴板"),
+    (
+        "Quick screenshot (auto-save without dialog)",
+        "快速截图（免弹窗自动保存）",
+    ),
+    ("Copy screenshot to clipboard", "一键复制截图到剪贴板"),
+    ("Save screenshot as…", "截图另存为…"),
+    (
+        "Right-click for more screenshot options",
+        "右键可切换模式或选择保存目录",
+    ),
+    ("Default click action", "默认点击行为"),
+    ("Choose save folder…", "选择保存目录…"),
+    ("Open save folder", "打开保存目录"),
+    ("No video frame to record yet", "暂无可录制的视频画面"),
+    ("Click to stop and save recording", "点击停止并保存录屏"),
+    ("Record audio and video", "录制音视频"),
+    (
+        "Right-click for recording options",
+        "右键可设置录屏音频与格式",
+    ),
+    ("Include capture audio", "同时录制采集卡音频"),
+    (
+        "Include capture audio when recording",
+        "录屏时同时录制采集卡音频",
+    ),
+    ("Recording format", "录屏格式"),
+    ("Capture & Recording", "截图与录屏"),
+    ("Screenshot click", "截图按钮行为"),
+    ("Save folder", "保存目录"),
+    ("Open", "打开"),
+    ("Reset", "恢复默认"),
+    ("Choose…", "选择…"),
+    ("Default (Pictures/KVM-Card)", "默认目录（图片/KVM-Card）"),
+    (
+        "Quick screenshots and recordings are saved automatically without a dialog into the folder above.",
+        "快速截图与录屏文件将免弹窗自动保存到上述目录。",
+    ),
+    (
+        "Recordings use the browser's native MediaRecorder and export as MP4 or WebM when stopped.",
+        "网页端使用浏览器原生 MediaRecorder 录制音视频流，停止后自动导出为 MP4 或 WebM。",
+    ),
 ];
 
 impl Lang {
@@ -702,6 +749,55 @@ impl Lang {
         self.choose(
             || format!("Target {key}: {state}"),
             || format!("目标机{key}：{state}"),
+        )
+    }
+
+    pub fn save_folder_set(self, path: &str) -> String {
+        self.choose(
+            || format!("Save folder: {path}"),
+            || format!("保存目录：{path}"),
+        )
+    }
+
+    pub fn recording_started(self, format: &str, with_audio: bool) -> String {
+        if with_audio {
+            self.choose(
+                || format!("Recording started ({format}, with audio)"),
+                || format!("开始录屏（{format}，含音频）"),
+            )
+        } else {
+            self.choose(
+                || format!("Recording started ({format}, video only)"),
+                || format!("开始录屏（{format}，仅视频）"),
+            )
+        }
+    }
+
+    pub fn recording_active_tip(self, format: &str, with_audio: bool) -> String {
+        if with_audio {
+            self.choose(
+                || format!("Recording · {format} (video + audio)"),
+                || format!("正在录屏 · {format}（视频 + 音频）"),
+            )
+        } else {
+            self.choose(
+                || format!("Recording · {format} (video only)"),
+                || format!("正在录屏 · {format}（仅视频）"),
+            )
+        }
+    }
+
+    pub fn recording_saved(self, path: &str, duration: &str, size: &str) -> String {
+        self.choose(
+            || format!("Recording saved: {path} ({duration}, {size})"),
+            || format!("录屏已保存：{path}（{duration}，{size}）"),
+        )
+    }
+
+    pub fn recording_failed(self, message: &str) -> String {
+        self.choose(
+            || format!("Recording: {message}"),
+            || format!("录屏：{message}"),
         )
     }
 }

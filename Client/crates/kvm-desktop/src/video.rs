@@ -27,6 +27,14 @@ pub struct Snapshot {
     pub rgb: Arc<[u8]>,
 }
 
+/// Full-resolution RGB8 frame tapped for desktop video recording without copying pixels.
+pub struct RecordedVideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Arc<[u8]>,
+    pub captured_at: Instant,
+}
+
 pub(crate) enum VideoCommand {
     Enumerate,
     ListModes {
@@ -48,6 +56,8 @@ pub struct VideoService {
     sender: Option<SyncSender<VideoCommand>>,
     frame: Arc<Mutex<Option<VideoFrame>>>,
     snapshot: Arc<Mutex<Option<Snapshot>>>,
+    active_info: Arc<Mutex<Option<VideoInfo>>>,
+    recorder_sink: Arc<Mutex<Option<SyncSender<RecordedVideoFrame>>>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -56,16 +66,31 @@ impl VideoService {
         let (sender, receiver) = sync_channel::<VideoCommand>(16);
         let frame = Arc::new(Mutex::new(None));
         let snapshot = Arc::new(Mutex::new(None));
+        let active_info = Arc::new(Mutex::new(None));
+        let recorder_sink = Arc::new(Mutex::new(None));
         let worker_frame = Arc::clone(&frame);
         let worker_snapshot = Arc::clone(&snapshot);
+        let worker_info = Arc::clone(&active_info);
+        let worker_recorder = Arc::clone(&recorder_sink);
         let handle = std::thread::Builder::new()
             .name("kvm-video".to_string())
-            .spawn(move || worker(receiver, bus, worker_frame, worker_snapshot))
+            .spawn(move || {
+                worker(
+                    receiver,
+                    bus,
+                    worker_frame,
+                    worker_snapshot,
+                    worker_info,
+                    worker_recorder,
+                )
+            })
             .expect("spawn video worker");
         Self {
             sender: Some(sender),
             frame,
             snapshot,
+            active_info,
+            recorder_sink,
             handle: Some(handle),
         }
     }
@@ -99,7 +124,24 @@ impl VideoService {
             })
     }
 
+    /// Active negotiated video mode, if a capture stream is running.
+    pub fn active_info(&self) -> Option<VideoInfo> {
+        self.active_info
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    /// Installs or clears the non-blocking frame sink used by the MP4 recorder.
+    pub fn set_recorder_sink(&self, sink: Option<SyncSender<RecordedVideoFrame>>) {
+        *self
+            .recorder_sink
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = sink;
+    }
+
     pub fn shutdown(&mut self) {
+        self.set_recorder_sink(None);
         if let Some(sender) = &self.sender {
             let _ = sender.try_send(VideoCommand::Shutdown);
         }
@@ -122,6 +164,8 @@ fn worker(
     bus: EventBus,
     frame: Arc<Mutex<Option<VideoFrame>>>,
     snapshot: Arc<Mutex<Option<Snapshot>>>,
+    active_info: Arc<Mutex<Option<VideoInfo>>>,
+    recorder_sink: Arc<Mutex<Option<SyncSender<RecordedVideoFrame>>>>,
 ) {
     // Track the open index so mode queries never report the open camera's capabilities.
     let mut camera: Option<(Camera, u32, VideoInfo)> = None;
@@ -131,7 +175,15 @@ fn worker(
     loop {
         match receiver.try_recv() {
             Ok(command) => {
-                if !handle_command(command, &mut camera, &bus, &frame, &snapshot) {
+                if !handle_command(
+                    command,
+                    &mut camera,
+                    &bus,
+                    &frame,
+                    &snapshot,
+                    &active_info,
+                    &recorder_sink,
+                ) {
                     break;
                 }
                 continue;
@@ -144,7 +196,15 @@ fn worker(
             // With no camera, block on `recv`: no idle wakeups, instant commands.
             match receiver.recv() {
                 Ok(command) => {
-                    if !handle_command(command, &mut camera, &bus, &frame, &snapshot) {
+                    if !handle_command(
+                        command,
+                        &mut camera,
+                        &bus,
+                        &frame,
+                        &snapshot,
+                        &active_info,
+                        &recorder_sink,
+                    ) {
                         break;
                     }
                     continue;
@@ -153,12 +213,17 @@ fn worker(
             }
         };
 
-        // Nobody consuming frames (minimised, occluded, modal) means decoding is wasted CPU.
+        // Keep decoding continuously while recording, even if the window is minimized/occluded.
+        let recording_active = recorder_sink
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some();
         let pending = frame
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .is_some();
-        let suspended = track_consumption(&mut unconsumed_since, pending, Instant::now());
+        let suspended =
+            !recording_active && track_consumption(&mut unconsumed_since, pending, Instant::now());
 
         match opened.frame() {
             Ok(buffer) => {
@@ -167,7 +232,7 @@ fn worker(
                     continue;
                 }
                 sequence += 1;
-                match decode(buffer, sequence, &frame, &snapshot) {
+                match decode(buffer, sequence, &frame, &snapshot, &recorder_sink) {
                     Ok(()) => bus.wake(),
                     Err(message) => log::warn!("frame decode failed: {message}"),
                 }
@@ -177,6 +242,14 @@ fn worker(
                 log::warn!("capture stopped: {message}");
                 let _ = opened.stop_stream();
                 camera = None;
+                active_info
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
+                recorder_sink
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
                 bus.push(PlatformEvent::VideoChanged {
                     state: LinkState::Failed(message),
                     info: None,
@@ -196,6 +269,8 @@ fn handle_command(
     bus: &EventBus,
     frame: &Arc<Mutex<Option<VideoFrame>>>,
     snapshot: &Arc<Mutex<Option<Snapshot>>>,
+    active_info: &Arc<Mutex<Option<VideoInfo>>>,
+    recorder_sink: &Arc<Mutex<Option<SyncSender<RecordedVideoFrame>>>>,
 ) -> bool {
     match command {
         VideoCommand::Enumerate => enumerate(bus),
@@ -232,8 +307,15 @@ fn handle_command(
             if let Some((mut previous, _, _)) = camera.take() {
                 let _ = previous.stop_stream();
             }
+            active_info
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
             match start_camera(index, name, mode, format) {
                 Ok((opened, info)) => {
+                    *active_info
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = Some(info.clone());
                     bus.push(PlatformEvent::VideoChanged {
                         state: LinkState::Ready,
                         info: Some(info.clone()),
@@ -252,6 +334,14 @@ fn handle_command(
             if let Some((mut opened, _, _)) = camera.take() {
                 let _ = opened.stop_stream();
             }
+            active_info
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            recorder_sink
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
             frame
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -494,6 +584,7 @@ fn decode(
     sequence: u64,
     frame: &Arc<Mutex<Option<VideoFrame>>>,
     snapshot: &Arc<Mutex<Option<Snapshot>>>,
+    recorder_sink: &Arc<Mutex<Option<SyncSender<RecordedVideoFrame>>>>,
 ) -> Result<(), String> {
     let image = buffer
         .decode_image::<RgbFormat>()
@@ -503,8 +594,22 @@ fn decode(
     if width == 0 || height == 0 {
         return Err("decoded frame is empty".to_string());
     }
-    // One allocation, two owners: frame and snapshot share it, saving 6.2 MB/frame at 1080p.
+    let captured_at = Instant::now();
+    // One allocation, shared across frame slot, snapshot, and active recorder (no pixel copies).
     let rgb: Arc<[u8]> = image.into_raw().into();
+
+    if let Some(sink) = recorder_sink
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+    {
+        let _ = sink.try_send(RecordedVideoFrame {
+            width,
+            height,
+            rgb: Arc::clone(&rgb),
+            captured_at,
+        });
+    }
 
     // Newest frame wins: an older unconsumed frame is simply dropped.
     *frame.lock().unwrap_or_else(|error| error.into_inner()) = Some(VideoFrame {

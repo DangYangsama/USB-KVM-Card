@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use egui::{Context, FontDefinitions, TextureHandle, TextureOptions, ViewportCommand};
-use kvm_core::config::{Config, LanguagePref, MouseModePref};
+use kvm_core::config::{
+    Config, LanguagePref, MouseModePref, RecordingFormatPref, ScreenshotAction,
+};
 use kvm_core::keyboard::KeyOutcome;
 use kvm_core::mouse::MouseButton;
 use kvm_core::protocol;
@@ -14,14 +16,14 @@ use kvm_core::{
 
 use crate::commands::{
     ExternalVideoFrame, PlatformBackend, PlatformCapabilities, PlatformCommand, PlatformEvent,
-    TaskOutcome, VideoFrame,
+    ScreenshotOutcome, ScreenshotTarget, TaskOutcome, VideoFrame,
 };
 use crate::dialogs::{Dialog, ImportReportState};
 use crate::i18n::Lang;
 use crate::input;
 use crate::state::{
-    AudioDevice, AudioState, ControlPhase, FpsMeter, FrameStats, PauseReason, TaskState, Toast,
-    Tone, UsbState, VideoDevice, VideoInfo, VideoMode,
+    AudioDevice, AudioState, ControlPhase, FpsMeter, FrameStats, PauseReason, RecordingState,
+    TaskState, Toast, Tone, UsbState, VideoDevice, VideoInfo, VideoMode,
 };
 use crate::theme::{self, Theme};
 
@@ -150,6 +152,7 @@ pub struct KvmApp {
     window_fitted: bool,
     pub(crate) screenshot_pending: bool,
     pub(crate) last_screenshot: Option<String>,
+    pub(crate) recording: RecordingState,
     local_paste_pending: bool,
     exit_requested: bool,
 }
@@ -226,6 +229,7 @@ impl KvmApp {
             window_fitted: false,
             screenshot_pending: false,
             last_screenshot: None,
+            recording: RecordingState::default(),
             local_paste_pending: false,
             exit_requested: false,
         }
@@ -258,6 +262,11 @@ impl KvmApp {
     /// Called once when the window closes: release everything, then stop workers.
     pub fn shutdown(&mut self) {
         self.sync_keyboard_capture(false);
+        if self.recording.active || self.recording.pending {
+            self.recording.active = false;
+            self.recording.pending = false;
+            self.backend.send(PlatformCommand::StopRecording);
+        }
         if self.audio_requested || self.audio_state.active {
             self.audio_requested = false;
             self.backend.send(PlatformCommand::SetAudioMonitor {
@@ -520,12 +529,18 @@ impl KvmApp {
                             self.toast(Tone::Success, self.lang().video_line(&summary));
                         }
                         LinkState::Failed(message) => {
+                            if self.recording.active || self.recording.pending {
+                                self.stop_recording();
+                            }
                             self.video_info = None;
                             self.texture = None;
                             self.last_external_sequence = 0;
                             self.toast(Tone::Danger, self.lang().video_line(message));
                         }
                         _ => {
+                            if self.recording.active || self.recording.pending {
+                                self.stop_recording();
+                            }
                             if self.video_info.is_some() || self.texture.is_some() {
                                 self.video_info = None;
                                 self.texture = None;
@@ -840,15 +855,80 @@ impl KvmApp {
                 PlatformEvent::Screenshot(result) => {
                     self.screenshot_pending = false;
                     match result {
-                        Ok(path) => {
+                        Ok(ScreenshotOutcome::Saved(path)) => {
                             self.last_screenshot = Some(path.clone());
                             self.toast(Tone::Success, self.lang().saved(&path));
+                        }
+                        Ok(ScreenshotOutcome::Copied) => {
+                            self.toast(Tone::Success, self.t("Screenshot copied to clipboard"));
                         }
                         // A cancelled save dialog is not an error; no red toast.
                         Err(message) if message == "cancelled" => {
                             log::debug!("screenshot cancelled by the user")
                         }
                         Err(message) => self.toast(Tone::Danger, self.lang().screenshot(&message)),
+                    }
+                }
+                PlatformEvent::CaptureDirectoryPicked(path) => {
+                    self.config.capture.save_dir = Some(path.clone());
+                    if let Dialog::Settings(state) = &mut self.dialog {
+                        state.draft.capture.save_dir = Some(path.clone());
+                    }
+                    self.save_config();
+                    self.toast(Tone::Success, self.lang().save_folder_set(&path));
+                }
+                PlatformEvent::RecordingChanged {
+                    active,
+                    format,
+                    with_audio,
+                    error,
+                } => {
+                    let was_active = self.recording.active;
+                    self.recording.pending = false;
+                    self.recording.active = active;
+                    if active {
+                        if !was_active {
+                            self.recording.started_at = Some(self.now);
+                        }
+                        self.recording.format = format.clone();
+                        self.recording.with_audio = with_audio;
+                    } else {
+                        self.recording.started_at = None;
+                        self.recording.format = None;
+                        self.recording.with_audio = false;
+                    }
+                    if let Some(message) = error {
+                        self.toast(Tone::Danger, self.lang().recording_failed(&message));
+                    } else if active && !was_active {
+                        let label = format.as_deref().unwrap_or("Video");
+                        self.toast(
+                            Tone::Accent,
+                            self.lang().recording_started(label, with_audio),
+                        );
+                    }
+                }
+                PlatformEvent::RecordingFinished(result) => {
+                    self.recording.active = false;
+                    self.recording.pending = false;
+                    self.recording.started_at = None;
+                    self.recording.format = None;
+                    self.recording.with_audio = false;
+                    match result {
+                        Ok(outcome) => {
+                            self.recording.last_saved = Some(outcome.path.clone());
+                            let duration = RecordingState::format_duration(outcome.duration_secs);
+                            let size = RecordingState::format_bytes(outcome.bytes);
+                            self.toast(
+                                Tone::Success,
+                                self.lang().recording_saved(&outcome.path, &duration, &size),
+                            );
+                        }
+                        Err(message) if message == "cancelled" => {
+                            log::debug!("recording save cancelled by the user");
+                        }
+                        Err(message) => {
+                            self.toast(Tone::Danger, self.lang().recording_failed(&message));
+                        }
                     }
                 }
                 PlatformEvent::Clipboard(text) => {
@@ -1613,6 +1693,9 @@ impl KvmApp {
     }
 
     pub(crate) fn disconnect_video(&mut self) {
+        if self.recording.active || self.recording.pending {
+            self.stop_recording();
+        }
         self.backend.send(PlatformCommand::DisconnectVideo);
         self.video_state = LinkState::Disconnected;
         self.video_info = None;
@@ -1726,6 +1809,10 @@ impl KvmApp {
     }
 
     pub(crate) fn request_screenshot(&mut self) {
+        self.request_screenshot_with(self.config.capture.screenshot_action);
+    }
+
+    pub(crate) fn request_screenshot_with(&mut self, action: ScreenshotAction) {
         if self.texture.is_none() {
             self.toast(Tone::Warning, self.t("No video frame to capture yet"));
             return;
@@ -1734,7 +1821,87 @@ impl KvmApp {
             return;
         }
         self.screenshot_pending = true;
-        self.backend.send(PlatformCommand::Screenshot);
+        let save_dir = self.config.capture.save_dir.clone();
+        let target = match action {
+            ScreenshotAction::QuickSave => ScreenshotTarget::QuickSave { save_dir },
+            ScreenshotAction::CopyToClipboard => ScreenshotTarget::CopyToClipboard,
+            ScreenshotAction::SaveAs => ScreenshotTarget::SaveAs { save_dir },
+        };
+        self.backend.send(PlatformCommand::Screenshot(target));
+    }
+
+    pub(crate) fn set_screenshot_action(&mut self, action: ScreenshotAction) {
+        if self.config.capture.screenshot_action == action {
+            return;
+        }
+        self.config.capture.screenshot_action = action;
+        self.save_config();
+    }
+
+    pub(crate) fn pick_capture_directory(&mut self) {
+        if self.capabilities.capture_directory {
+            self.backend.send(PlatformCommand::PickCaptureDirectory);
+        }
+    }
+
+    pub(crate) fn open_capture_directory(&mut self) {
+        if self.capabilities.capture_directory {
+            self.backend.send(PlatformCommand::OpenCaptureDirectory {
+                save_dir: self.config.capture.save_dir.clone(),
+            });
+        }
+    }
+
+    pub(crate) fn toggle_recording(&mut self) {
+        if self.recording.active {
+            self.stop_recording();
+        } else {
+            self.start_recording();
+        }
+    }
+
+    pub(crate) fn start_recording(&mut self) {
+        if !self.capabilities.video_recording {
+            return;
+        }
+        if !self.video_state.is_ready() || self.texture.is_none() {
+            self.toast(Tone::Warning, self.t("No video frame to record yet"));
+            return;
+        }
+        if self.recording.active || self.recording.pending {
+            return;
+        }
+        self.recording.pending = true;
+        self.backend.send(PlatformCommand::StartRecording {
+            save_dir: self.config.capture.save_dir.clone(),
+            include_audio: self.config.capture.record_audio,
+            audio_device_index: self.preferred_audio_device_index(),
+            format: self.config.capture.recording_format,
+        });
+    }
+
+    pub(crate) fn stop_recording(&mut self) {
+        if !self.recording.active && !self.recording.pending {
+            return;
+        }
+        self.recording.pending = true;
+        self.backend.send(PlatformCommand::StopRecording);
+    }
+
+    pub(crate) fn set_record_audio(&mut self, enabled: bool) {
+        if self.config.capture.record_audio == enabled {
+            return;
+        }
+        self.config.capture.record_audio = enabled;
+        self.save_config();
+    }
+
+    pub(crate) fn set_recording_format(&mut self, format: RecordingFormatPref) {
+        if self.config.capture.recording_format == format {
+            return;
+        }
+        self.config.capture.recording_format = format;
+        self.save_config();
     }
 
     /// Silent refresh; a failure keeps the last value and never toasts.
@@ -2190,7 +2357,7 @@ impl KvmApp {
             // Slow fallback tick, in case a backend queues a frame without waking us.
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        if self.task.shows_progress() || !self.toasts.is_empty() {
+        if self.task.shows_progress() || !self.toasts.is_empty() || self.recording.active {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
         if let Some(at) = self.next_status_deadline() {
@@ -3709,6 +3876,113 @@ mod interaction_tests {
     }
 
     #[test]
+    fn quick_screenshot_and_clipboard_copy_dispatch_expected_targets() {
+        let mut harness = Harness::new();
+        harness.make_ready();
+        harness.push_frame();
+        harness.frame(Vec::new());
+        let _ = harness.commands();
+
+        // Default action is QuickSave without a dialog.
+        harness.app.config.capture.save_dir = Some("C:\\Captures".to_string());
+        harness.app.request_screenshot();
+        assert!(harness.app.screenshot_pending);
+        let commands = harness.commands();
+        assert!(commands.iter().any(|cmd| matches!(
+            cmd,
+            PlatformCommand::Screenshot(ScreenshotTarget::QuickSave {
+                save_dir: Some(dir),
+            }) if dir == "C:\\Captures"
+        )));
+
+        harness.push(PlatformEvent::Screenshot(Ok(ScreenshotOutcome::Saved(
+            "C:\\Captures\\kvm-20260101-120000.png".to_string(),
+        ))));
+        harness.frame(Vec::new());
+        assert!(!harness.app.screenshot_pending);
+        assert_eq!(
+            harness.app.last_screenshot.as_deref(),
+            Some("C:\\Captures\\kvm-20260101-120000.png")
+        );
+
+        // One-click clipboard copy.
+        harness
+            .app
+            .request_screenshot_with(ScreenshotAction::CopyToClipboard);
+        let commands = harness.commands();
+        assert!(commands.iter().any(|cmd| matches!(
+            cmd,
+            PlatformCommand::Screenshot(ScreenshotTarget::CopyToClipboard)
+        )));
+        harness.push(PlatformEvent::Screenshot(Ok(ScreenshotOutcome::Copied)));
+        harness.frame(Vec::new());
+        assert!(!harness.app.screenshot_pending);
+        assert!(harness
+            .app
+            .toasts
+            .iter()
+            .any(|toast| toast.tone == Tone::Success));
+    }
+
+    #[test]
+    fn recording_lifecycle_tracks_duration_and_stops_on_video_disconnect() {
+        let mut harness = Harness::new();
+        harness.make_ready();
+        harness.push_frame();
+        harness.frame(Vec::new());
+        let _ = harness.commands();
+
+        harness.app.toggle_recording();
+        assert!(harness.app.recording.pending);
+        let commands = harness.commands();
+        assert!(commands.iter().any(|cmd| matches!(
+            cmd,
+            PlatformCommand::StartRecording {
+                include_audio: true,
+                format: RecordingFormatPref::Auto,
+                ..
+            }
+        )));
+
+        harness.push(PlatformEvent::RecordingChanged {
+            active: true,
+            format: Some("MP4".to_string()),
+            with_audio: true,
+            error: None,
+        });
+        harness.frame(Vec::new());
+        assert!(harness.app.recording.active);
+        assert!(!harness.app.recording.pending);
+        assert_eq!(harness.app.recording.format.as_deref(), Some("MP4"));
+
+        // Advance UI clock by 5 seconds and check elapsed duration.
+        harness.time += 5.0;
+        harness.frame(Vec::new());
+        assert_eq!(harness.app.recording.elapsed_secs(harness.app.now), 5);
+
+        // Disconnecting video automatically sends StopRecording.
+        harness.app.disconnect_video();
+        let commands = harness.commands();
+        assert!(commands
+            .iter()
+            .any(|cmd| matches!(cmd, PlatformCommand::StopRecording)));
+
+        harness.push(PlatformEvent::RecordingFinished(Ok(
+            crate::commands::RecordingOutcome {
+                path: "kvm-20260101-120000.mp4".to_string(),
+                duration_secs: 5,
+                bytes: 2 * 1024 * 1024,
+            },
+        )));
+        harness.frame(Vec::new());
+        assert!(!harness.app.recording.active);
+        assert_eq!(
+            harness.app.recording.last_saved.as_deref(),
+            Some("kvm-20260101-120000.mp4")
+        );
+    }
+
+    #[test]
     fn connecting_queries_every_status_card_without_a_dialog() {
         let mut harness = Harness::new();
         harness.push(PlatformEvent::HidChanged(LinkState::Ready));
@@ -4146,6 +4420,9 @@ mod interaction_tests {
             hid_user_gesture: true,
             keyboard_lock_in_fullscreen: true,
             audio_monitoring: true,
+            capture_directory: false,
+            video_recording: true,
+            recording_format_selection: true,
         };
         let mut app = KvmApp::new(
             kvm_core::Config::default(),

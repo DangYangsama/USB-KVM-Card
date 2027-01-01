@@ -17,6 +17,9 @@ pub enum Icon {
     Fullscreen,
     ExitFullscreen,
     Camera,
+    Copy,
+    Record,
+    Folder,
     Close,
     Refresh,
     Monitor,
@@ -75,6 +78,37 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             );
             line(&[(0.34, 0.32), (0.4, 0.2), (0.6, 0.2), (0.66, 0.32)]);
             painter.circle_stroke(p(0.5, 0.57), rect.width() * 0.15, Stroke::new(1.4, color));
+        }
+        Icon::Copy => {
+            // Front clipboard/sheet rectangle + offset back sheet outline.
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.32, 0.3), p(0.86, 0.86)),
+                CornerRadius::same(2),
+                stroke,
+                StrokeKind::Inside,
+            );
+            line(&[
+                (0.66, 0.3),
+                (0.66, 0.14),
+                (0.14, 0.14),
+                (0.14, 0.68),
+                (0.32, 0.68),
+            ]);
+        }
+        Icon::Record => {
+            painter.circle_stroke(p(0.5, 0.5), rect.width() * 0.36, stroke);
+            painter.circle_filled(p(0.5, 0.5), rect.width() * 0.18, color);
+        }
+        Icon::Folder => {
+            line(&[
+                (0.12, 0.24),
+                (0.42, 0.24),
+                (0.5, 0.34),
+                (0.88, 0.34),
+                (0.88, 0.8),
+                (0.12, 0.8),
+                (0.12, 0.24),
+            ]);
         }
         Icon::Monitor => {
             painter.rect_stroke(
@@ -245,6 +279,67 @@ pub fn icon_button(
         } else {
             color
         },
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    response.on_hover_text(tooltip)
+}
+
+/// Toolbar recording toggle: compact record icon when idle, red timer pill while recording.
+pub fn recording_button(
+    ui: &mut Ui,
+    theme: &Theme,
+    recording: bool,
+    timer: Option<&str>,
+    tooltip: &str,
+) -> Response {
+    if !recording {
+        return icon_button(ui, theme, Icon::Record, tooltip, false);
+    }
+    let palette = &theme.palette;
+    let label = timer.unwrap_or("REC");
+    let font = FontId::monospace(11.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, palette.danger);
+    let width = (galley.size().x + 34.0).max(68.0);
+    let size = Vec2::new(width, 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = response.hovered();
+    let alpha = if hovered {
+        48
+    } else if palette.canvas.r() > 128 {
+        28
+    } else {
+        36
+    };
+    let fill = Color32::from_rgba_unmultiplied(
+        palette.danger.r(),
+        palette.danger.g(),
+        palette.danger.b(),
+        alpha,
+    );
+    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, palette.danger),
+        StrokeKind::Inside,
+    );
+    paint_icon(
+        ui.painter(),
+        Rect::from_center_size(
+            Pos2::new(rect.min.x + 14.0, rect.center().y),
+            Vec2::splat(14.0),
+        ),
+        Icon::Stop,
+        palette.danger,
+    );
+    ui.painter().galley(
+        Pos2::new(rect.min.x + 25.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        palette.danger,
     );
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

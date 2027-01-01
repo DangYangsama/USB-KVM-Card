@@ -26,6 +26,18 @@ pub fn launch(tool: SystemTool, bus: &EventBus) {
     }
 }
 
+/// Opens a folder in Windows Explorer.
+pub fn open_directory(path: &std::path::Path, bus: &EventBus) {
+    let target = path.to_string_lossy();
+    match shell_execute(&target) {
+        Ok(()) => log::info!("opened folder {}", path.display()),
+        Err(error) => bus.push(PlatformEvent::Notice {
+            tone: Tone::Danger,
+            text: format!("Cannot open {}: {error}", path.display()),
+        }),
+    }
+}
+
 fn shell_execute(program: &str) -> Result<(), String> {
     let operation = wide("open");
     let file = wide(program);

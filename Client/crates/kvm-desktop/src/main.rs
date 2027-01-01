@@ -11,6 +11,7 @@ mod hid;
 mod keyhook;
 mod plans;
 mod platform;
+mod recorder;
 mod tools;
 mod video;
 mod winutil;

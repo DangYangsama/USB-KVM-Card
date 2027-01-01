@@ -9,10 +9,11 @@ use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::ptr;
 use std::slice;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, sync_channel, Receiver, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use kvm_ui::{AudioDevice, PlatformEvent};
 use windows::core::{GUID, PCWSTR, PWSTR};
@@ -369,6 +370,15 @@ impl LinearResampler {
     }
 }
 
+/// Sample rate (Hz) delivered on the recording audio tap (matches Media Foundation AAC encoder).
+pub const RECORDING_AUDIO_SAMPLE_RATE: u32 = 48_000;
+
+/// Interleaved stereo 16-bit PCM chunk at [`RECORDING_AUDIO_SAMPLE_RATE`] tapped for recording.
+pub struct RecordedAudioChunk {
+    pub samples: Vec<i16>,
+    pub captured_at: Instant,
+}
+
 pub(crate) enum AudioCommand {
     RefreshDevices,
     SetMonitor {
@@ -376,6 +386,12 @@ pub(crate) enum AudioCommand {
         device_index: Option<u32>,
         volume: f32,
         active_video_name: Option<String>,
+    },
+    SetRecordingTap {
+        sink: Option<SyncSender<RecordedAudioChunk>>,
+        device_index: Option<u32>,
+        active_video_name: Option<String>,
+        ready_tx: Option<mpsc::Sender<Result<(), String>>>,
     },
     StreamError {
         generation: u64,
@@ -410,6 +426,10 @@ impl AudioService {
         if let Err(error) = sender.try_send(command) {
             log::warn!("audio command dropped: {error}");
         }
+    }
+
+    pub(crate) fn clone_sender(&self) -> Option<SyncSender<AudioCommand>> {
+        self.sender.clone()
     }
 
     pub fn shutdown(&mut self) {
@@ -506,8 +526,13 @@ impl<T> Drop for CoTaskMemGuard<T> {
     }
 }
 
+type RecordTap = Arc<Mutex<Option<SyncSender<RecordedAudioChunk>>>>;
+
 struct ActiveMonitor {
     device_id: String,
+    device_name: String,
+    has_render: bool,
+    render_enabled: Arc<AtomicBool>,
     gain_bits: Arc<AtomicU32>,
     stop_event: Arc<EventHandle>,
     thread: Option<JoinHandle<()>>,
@@ -542,6 +567,8 @@ fn worker(receiver: Receiver<AudioCommand>, self_sender: SyncSender<AudioCommand
     let mut cached_entries: Vec<DesktopAudioEntry> = Vec::new();
     let mut active: Option<ActiveMonitor> = None;
     let mut generation: u64 = 0;
+    let mut monitoring_wanted = false;
+    let record_tap: RecordTap = Arc::new(Mutex::new(None));
 
     while let Ok(command) = receiver.recv() {
         match command {
@@ -567,28 +594,63 @@ fn worker(receiver: Receiver<AudioCommand>, self_sender: SyncSender<AudioCommand
             } => {
                 let volume = volume.clamp(0.0, 1.0);
                 if !enabled {
-                    generation = generation.wrapping_add(1);
-                    if let Some(monitor) = active.take() {
-                        monitor.stop();
-                        log::info!("desktop audio monitoring stopped");
-                        bus.push(PlatformEvent::AudioChanged {
-                            active: false,
-                            device: None,
-                            error: None,
-                        });
+                    let was_monitoring = monitoring_wanted;
+                    monitoring_wanted = false;
+                    let tap_active = record_tap
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_some();
+                    if tap_active {
+                        if let Some(monitor) = active.as_ref() {
+                            monitor.render_enabled.store(false, Ordering::Relaxed);
+                        }
+                        if was_monitoring {
+                            log::info!(
+                                "desktop audio monitoring muted (recording tap stays active)"
+                            );
+                            bus.push(PlatformEvent::AudioChanged {
+                                active: false,
+                                device: None,
+                                error: None,
+                            });
+                        }
+                    } else {
+                        generation = generation.wrapping_add(1);
+                        if let Some(monitor) = active.take() {
+                            monitor.stop();
+                            log::info!("desktop audio monitoring stopped");
+                            if was_monitoring {
+                                bus.push(PlatformEvent::AudioChanged {
+                                    active: false,
+                                    device: None,
+                                    error: None,
+                                });
+                            }
+                        }
                     }
                     continue;
                 }
 
-                // Fast path: already monitoring the exact same device -> update gain smoothly.
+                let was_monitoring = monitoring_wanted;
+                monitoring_wanted = true;
+
+                // Fast path: already running with render on the exact same device -> update gain/unmute.
                 if let Some(monitor) = active.as_ref() {
                     let desired = choose_audio_device(
                         &cached_entries,
                         device_index,
                         active_video_name.as_deref(),
                     );
-                    if desired.is_some_and(|d| d.id == monitor.device_id) {
+                    if monitor.has_render && desired.is_some_and(|d| d.id == monitor.device_id) {
                         monitor.gain_bits.store(volume.to_bits(), Ordering::Relaxed);
+                        monitor.render_enabled.store(true, Ordering::Relaxed);
+                        if !was_monitoring {
+                            bus.push(PlatformEvent::AudioChanged {
+                                active: true,
+                                device: Some(monitor.device_name.clone()),
+                                error: None,
+                            });
+                        }
                         continue;
                     }
                 }
@@ -601,6 +663,7 @@ fn worker(receiver: Receiver<AudioCommand>, self_sender: SyncSender<AudioCommand
                 let enumerated = match enumerate_input_devices() {
                     Ok(list) => list,
                     Err(message) => {
+                        monitoring_wanted = false;
                         bus.push(PlatformEvent::AudioChanged {
                             active: false,
                             device: None,
@@ -622,6 +685,7 @@ fn worker(receiver: Receiver<AudioCommand>, self_sender: SyncSender<AudioCommand
                     active_video_name.as_deref(),
                 )
                 .cloned() else {
+                    monitoring_wanted = false;
                     bus.push(PlatformEvent::AudioChanged {
                         active: false,
                         device: None,
@@ -630,7 +694,14 @@ fn worker(receiver: Receiver<AudioCommand>, self_sender: SyncSender<AudioCommand
                     continue;
                 };
 
-                match spawn_wasapi_pump(&chosen, volume, generation, self_sender.clone()) {
+                match spawn_wasapi_pump(
+                    &chosen,
+                    volume,
+                    true,
+                    Arc::clone(&record_tap),
+                    generation,
+                    self_sender.clone(),
+                ) {
                     Ok(monitor) => {
                         log::info!("desktop audio monitoring started: {}", chosen.name);
                         active = Some(monitor);
@@ -641,12 +712,99 @@ fn worker(receiver: Receiver<AudioCommand>, self_sender: SyncSender<AudioCommand
                         });
                     }
                     Err(message) => {
+                        monitoring_wanted = false;
                         log::warn!("failed to start WASAPI audio monitoring: {message}");
                         bus.push(PlatformEvent::AudioChanged {
                             active: false,
                             device: None,
                             error: Some(message),
                         });
+                    }
+                }
+            }
+            AudioCommand::SetRecordingTap {
+                sink,
+                device_index,
+                active_video_name,
+                ready_tx,
+            } => {
+                if let Some(tx) = sink {
+                    *record_tap.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+                    // Reuse existing active capture pump if one is already running.
+                    if active.is_some() {
+                        if let Some(reply) = ready_tx {
+                            let _ = reply.send(Ok(()));
+                        }
+                        continue;
+                    }
+
+                    let enumerated = match enumerate_input_devices() {
+                        Ok(list) => list,
+                        Err(message) => {
+                            *record_tap.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            if let Some(reply) = ready_tx {
+                                let _ = reply.send(Err(message));
+                            }
+                            continue;
+                        }
+                    };
+                    cached_entries = enumerated;
+                    let ui_list = cached_entries
+                        .iter()
+                        .map(DesktopAudioEntry::to_ui)
+                        .collect();
+                    bus.push(PlatformEvent::AudioDevices(ui_list));
+
+                    let Some(chosen) = choose_audio_device(
+                        &cached_entries,
+                        device_index,
+                        active_video_name.as_deref(),
+                    )
+                    .cloned() else {
+                        *record_tap.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        if let Some(reply) = ready_tx {
+                            let _ = reply.send(Err("No audio input device found".to_string()));
+                        }
+                        continue;
+                    };
+
+                    generation = generation.wrapping_add(1);
+                    match spawn_wasapi_pump(
+                        &chosen,
+                        0.0,
+                        false,
+                        Arc::clone(&record_tap),
+                        generation,
+                        self_sender.clone(),
+                    ) {
+                        Ok(monitor) => {
+                            log::info!(
+                                "desktop capture-only audio started for recording: {}",
+                                chosen.name
+                            );
+                            active = Some(monitor);
+                            if let Some(reply) = ready_tx {
+                                let _ = reply.send(Ok(()));
+                            }
+                        }
+                        Err(message) => {
+                            *record_tap.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            if let Some(reply) = ready_tx {
+                                let _ = reply.send(Err(message));
+                            }
+                        }
+                    }
+                } else {
+                    *record_tap.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    if !monitoring_wanted {
+                        generation = generation.wrapping_add(1);
+                        if let Some(monitor) = active.take() {
+                            monitor.stop();
+                            log::info!("desktop capture-only recording audio stopped");
+                        }
+                    }
+                    if let Some(reply) = ready_tx {
+                        let _ = reply.send(Ok(()));
                     }
                 }
             }
@@ -661,14 +819,20 @@ fn worker(receiver: Receiver<AudioCommand>, self_sender: SyncSender<AudioCommand
                 if let Some(dead) = active.take() {
                     dead.stop();
                 }
+                *record_tap.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let was_monitoring = monitoring_wanted;
+                monitoring_wanted = false;
                 log::warn!("desktop audio stream error: {message}");
-                bus.push(PlatformEvent::AudioChanged {
-                    active: false,
-                    device: None,
-                    error: Some(message),
-                });
+                if was_monitoring {
+                    bus.push(PlatformEvent::AudioChanged {
+                        active: false,
+                        device: None,
+                        error: Some(message),
+                    });
+                }
             }
             AudioCommand::Shutdown => {
+                *record_tap.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 if let Some(monitor) = active.take() {
                     monitor.stop();
                 }
@@ -826,22 +990,34 @@ fn guid_eq(a: &GUID, b: &GUID) -> bool {
 fn spawn_wasapi_pump(
     chosen: &DesktopAudioEntry,
     volume: f32,
+    with_render: bool,
+    record_tap: RecordTap,
     generation: u64,
     err_sender: SyncSender<AudioCommand>,
 ) -> Result<ActiveMonitor, String> {
     let stop_event = Arc::new(EventHandle::create()?);
+    let render_enabled = Arc::new(AtomicBool::new(with_render));
     let gain_bits = Arc::new(AtomicU32::new(volume.to_bits()));
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
 
     let device_id = chosen.id.clone();
     let pump_stop = Arc::clone(&stop_event);
+    let pump_render_enabled = Arc::clone(&render_enabled);
     let pump_gain = Arc::clone(&gain_bits);
 
     let thread = std::thread::Builder::new()
         .name("kvm-audio-pump".to_string())
         .spawn(move || {
             run_wasapi_pump(
-                &device_id, pump_stop, pump_gain, generation, ready_tx, err_sender,
+                &device_id,
+                with_render,
+                pump_stop,
+                pump_render_enabled,
+                pump_gain,
+                record_tap,
+                generation,
+                ready_tx,
+                err_sender,
             );
         })
         .map_err(|err| format!("Failed to spawn WASAPI audio thread: {err}"))?;
@@ -849,6 +1025,9 @@ fn spawn_wasapi_pump(
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(ActiveMonitor {
             device_id: chosen.id.clone(),
+            device_name: chosen.name.clone(),
+            has_render: with_render,
+            render_enabled,
             gain_bits,
             stop_event,
             thread: Some(thread),
@@ -1102,10 +1281,25 @@ fn try_exclusive_event_init(
     Ok(client)
 }
 
+struct RenderSide {
+    client: IAudioClient,
+    service: IAudioRenderClient,
+    spec: PcmSpec,
+    buf_frames: u32,
+    event: EventHandle,
+    event_driven: bool,
+    ring: AudioRing,
+    resampler: LinearResampler,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_wasapi_pump(
     capture_id: &str,
+    with_render: bool,
     stop_event: Arc<EventHandle>,
+    render_enabled: Arc<AtomicBool>,
     gain_bits: Arc<AtomicU32>,
+    record_tap: RecordTap,
     generation: u64,
     ready_tx: mpsc::Sender<Result<(), String>>,
     err_sender: SyncSender<AudioCommand>,
@@ -1115,12 +1309,7 @@ fn run_wasapi_pump(
         let enumerator = create_enumerator()?;
 
         let capture_device = open_capture_device(&enumerator, capture_id)?;
-        // SAFETY: queries the Windows default console audio output device.
-        let render_device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
-            .map_err(|err| format_wasapi_error("No default audio output device found", &err))?;
-
         let capture_event = EventHandle::create()?;
-        let render_event = EventHandle::create()?;
 
         let capture_init = match init_shared_client(&capture_device, &capture_event, "capture") {
             Ok(init) => init,
@@ -1134,62 +1323,87 @@ fn run_wasapi_pump(
             }
             Err((_, msg)) => return Err(msg),
         };
-        let render_init =
-            init_shared_client(&render_device, &render_event, "output").map_err(|(_, msg)| msg)?;
 
         let capture_client = capture_init.client;
         let capture_spec = capture_init.spec;
-        let render_client = render_init.client;
-        let render_spec = render_init.spec;
-
-        log::debug!(
-            "WASAPI bridge: in={}ch @ {}Hz ({:?}) -> out={}ch @ {}Hz ({:?})",
-            capture_spec.channels,
-            capture_spec.sample_rate,
-            capture_spec.kind,
-            render_spec.channels,
-            render_spec.sample_rate,
-            render_spec.kind,
-        );
-
-        let render_buf_frames = unsafe { render_client.GetBufferSize() }
-            .map_err(|err| format_wasapi_error("Failed to query output buffer size", &err))?;
-
         let capture_service: IAudioCaptureClient = unsafe { capture_client.GetService() }
             .map_err(|err| format_wasapi_error("Failed to open capture service", &err))?;
-        let render_service: IAudioRenderClient = unsafe { render_client.GetService() }
-            .map_err(|err| format_wasapi_error("Failed to open output service", &err))?;
 
-        // Pre-fill the render buffer with silence before starting playback.
-        unsafe {
-            let _ = render_service.GetBuffer(render_buf_frames).map(|_| {
-                let _ = render_service
-                    .ReleaseBuffer(render_buf_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
-            });
-            render_client
-                .Start()
-                .map_err(|err| format_wasapi_error("Cannot start audio output stream", &err))?;
-            if let Err(err) = capture_client.Start() {
-                let _ = render_client.Stop();
-                return Err(format_wasapi_error(
-                    "Cannot start audio capture stream",
-                    &err,
-                ));
+        let render = if with_render {
+            // SAFETY: queries the Windows default console audio output device.
+            let render_device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
+                .map_err(|err| format_wasapi_error("No default audio output device found", &err))?;
+            let render_event = EventHandle::create()?;
+            let render_init = init_shared_client(&render_device, &render_event, "output")
+                .map_err(|(_, msg)| msg)?;
+            let render_client = render_init.client;
+            let render_spec = render_init.spec;
+            let render_buf_frames = unsafe { render_client.GetBufferSize() }
+                .map_err(|err| format_wasapi_error("Failed to query output buffer size", &err))?;
+            let render_service: IAudioRenderClient = unsafe { render_client.GetService() }
+                .map_err(|err| format_wasapi_error("Failed to open output service", &err))?;
+
+            log::debug!(
+                "WASAPI bridge: in={}ch @ {}Hz ({:?}) -> out={}ch @ {}Hz ({:?})",
+                capture_spec.channels,
+                capture_spec.sample_rate,
+                capture_spec.kind,
+                render_spec.channels,
+                render_spec.sample_rate,
+                render_spec.kind,
+            );
+
+            // Pre-fill the render buffer with silence before starting playback.
+            unsafe {
+                let _ = render_service.GetBuffer(render_buf_frames).map(|_| {
+                    let _ = render_service
+                        .ReleaseBuffer(render_buf_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
+                });
+                render_client
+                    .Start()
+                    .map_err(|err| format_wasapi_error("Cannot start audio output stream", &err))?;
             }
+            Some(RenderSide {
+                client: render_client,
+                service: render_service,
+                spec: render_spec,
+                buf_frames: render_buf_frames,
+                event: render_event,
+                event_driven: render_init.event_driven,
+                ring: AudioRing::new(render_spec.sample_rate),
+                resampler: LinearResampler::new(capture_spec.sample_rate, render_spec.sample_rate),
+            })
+        } else {
+            log::debug!(
+                "WASAPI capture-only tap: in={}ch @ {}Hz ({:?})",
+                capture_spec.channels,
+                capture_spec.sample_rate,
+                capture_spec.kind,
+            );
+            None
+        };
+
+        if let Err(err) = unsafe { capture_client.Start() } {
+            if let Some(ref r) = render {
+                let _ = unsafe { r.client.Stop() };
+            }
+            return Err(format_wasapi_error(
+                "Cannot start audio capture stream",
+                &err,
+            ));
         }
+
+        let all_event_driven =
+            capture_init.event_driven && render.as_ref().is_none_or(|r| r.event_driven);
 
         Ok((
             com,
             capture_client,
-            render_client,
             capture_service,
-            render_service,
             capture_spec,
-            render_spec,
-            render_buf_frames,
             capture_event,
-            render_event,
-            capture_init.event_driven && render_init.event_driven,
+            render,
+            all_event_driven,
             capture_init.exclusive,
         ))
     })();
@@ -1197,14 +1411,10 @@ fn run_wasapi_pump(
     let (
         _com,
         capture_client,
-        render_client,
         capture_service,
-        render_service,
         capture_spec,
-        render_spec,
-        render_buf_frames,
         capture_event,
-        render_event,
+        mut render,
         all_event_driven,
         capture_exclusive,
     ) = match setup {
@@ -1218,47 +1428,73 @@ fn run_wasapi_pump(
         }
     };
 
-    let mut ring = AudioRing::new(render_spec.sample_rate);
-    let mut resampler = LinearResampler::new(capture_spec.sample_rate, render_spec.sample_rate);
-    let wait_handles = [stop_event.raw(), capture_event.raw(), render_event.raw()];
+    let mut record_resampler =
+        LinearResampler::new(capture_spec.sample_rate, RECORDING_AUDIO_SAMPLE_RATE);
+    let mut record_buf: Vec<i16> = Vec::with_capacity(2048);
     let wait_timeout_ms = if all_event_driven { 50 } else { 10 };
     let mut captured_frames = 0u64;
     let mut rendered_frames = 0u64;
     let mut peak = 0.0f32;
 
     let pump_error = loop {
-        // SAFETY: all three handles remain valid for the lifetime of this loop.
-        let wait = unsafe { WaitForMultipleObjects(&wait_handles, false, wait_timeout_ms) };
+        let wait = if let Some(ref r) = render {
+            let handles = [stop_event.raw(), capture_event.raw(), r.event.raw()];
+            // SAFETY: all handles remain valid for the lifetime of this loop.
+            unsafe { WaitForMultipleObjects(&handles, false, wait_timeout_ms) }
+        } else {
+            let handles = [stop_event.raw(), capture_event.raw()];
+            // SAFETY: all handles remain valid for the lifetime of this loop.
+            unsafe { WaitForMultipleObjects(&handles, false, wait_timeout_ms) }
+        };
         if wait == WAIT_OBJECT_0 {
             break None;
         }
 
         let capture_signaled = wait.0 == WAIT_OBJECT_0.0 + 1;
         if !capture_exclusive || !all_event_driven || capture_signaled {
+            let tap_sender = record_tap.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            record_buf.clear();
             match drain_capture_packets(
                 &capture_service,
                 capture_spec,
                 capture_exclusive,
-                &mut resampler,
-                &mut ring,
+                render.as_mut(),
+                tap_sender
+                    .is_some()
+                    .then_some((&mut record_resampler, &mut record_buf)),
                 &mut peak,
             ) {
                 Ok(frames) => captured_frames += frames,
                 Err(message) => break Some(message),
             }
+            if let Some(tx) = tap_sender {
+                if !record_buf.is_empty() {
+                    let samples = std::mem::take(&mut record_buf);
+                    let _ = tx.try_send(RecordedAudioChunk {
+                        samples,
+                        captured_at: Instant::now(),
+                    });
+                }
+            }
         }
 
-        let gain = f32::from_bits(gain_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
-        match fill_render_buffer(
-            &render_client,
-            &render_service,
-            render_spec,
-            render_buf_frames,
-            &mut ring,
-            gain,
-        ) {
-            Ok(frames) => rendered_frames += frames,
-            Err(message) => break Some(message),
+        if let Some(ref mut r) = render {
+            let gain = if render_enabled.load(Ordering::Relaxed) {
+                f32::from_bits(gain_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            match fill_render_buffer(
+                &r.client,
+                &r.service,
+                r.spec,
+                r.buf_frames,
+                &mut r.ring,
+                gain,
+            ) {
+                Ok(frames) => rendered_frames += frames,
+                Err(message) => break Some(message),
+            }
         }
     };
 
@@ -1266,10 +1502,12 @@ fn run_wasapi_pump(
         "WASAPI pump exited: captured={captured_frames} frames, rendered={rendered_frames} frames, peak={peak:.4}"
     );
 
-    // SAFETY: clean shutdown of both clients before COM objects drop.
+    // SAFETY: clean shutdown of active clients before COM objects drop.
     unsafe {
         let _ = capture_client.Stop();
-        let _ = render_client.Stop();
+        if let Some(ref r) = render {
+            let _ = r.client.Stop();
+        }
     }
 
     if let Some(message) = pump_error {
@@ -1280,12 +1518,19 @@ fn run_wasapi_pump(
     }
 }
 
+fn push_stereo_i16(dst: &mut Vec<i16>, stereo: [f32; 2]) {
+    let left = (stereo[0].clamp(-1.0, 1.0) * 32767.0).round() as i16;
+    let right = (stereo[1].clamp(-1.0, 1.0) * 32767.0).round() as i16;
+    dst.push(left);
+    dst.push(right);
+}
+
 fn drain_capture_packets(
     capture_service: &IAudioCaptureClient,
     spec: PcmSpec,
     exclusive: bool,
-    resampler: &mut LinearResampler,
-    ring: &mut AudioRing,
+    mut render: Option<&mut RenderSide>,
+    mut record: Option<(&mut LinearResampler, &mut Vec<i16>)>,
     peak: &mut f32,
 ) -> Result<u64, String> {
     let mut total = 0u64;
@@ -1317,7 +1562,13 @@ fn drain_capture_packets(
         let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data_ptr.is_null();
         if silent {
             for _ in 0..frames {
-                resampler.push_frame([0.0, 0.0], |out| ring.push_frame(out));
+                if let Some(r) = render.as_deref_mut() {
+                    r.resampler
+                        .push_frame([0.0, 0.0], |out| r.ring.push_frame(out));
+                }
+                if let Some((resampler, buf)) = record.as_mut() {
+                    resampler.push_frame([0.0, 0.0], |out| push_stereo_i16(buf, out));
+                }
             }
         } else {
             let total_bytes = frames as usize * spec.block_align;
@@ -1327,7 +1578,12 @@ fn drain_capture_packets(
             for frame_bytes in raw.chunks_exact(spec.block_align) {
                 let stereo = spec.decode_frame_to_stereo(frame_bytes);
                 *peak = peak.max(stereo[0].abs()).max(stereo[1].abs());
-                resampler.push_frame(stereo, |out| ring.push_frame(out));
+                if let Some(r) = render.as_deref_mut() {
+                    r.resampler.push_frame(stereo, |out| r.ring.push_frame(out));
+                }
+                if let Some((resampler, buf)) = record.as_mut() {
+                    resampler.push_frame(stereo, |out| push_stereo_i16(buf, out));
+                }
             }
         }
         total += u64::from(frames);
@@ -1557,7 +1813,8 @@ mod tests {
         for round in 0..2 {
             for dev in &devices {
                 let (tx, rx) = sync_channel::<AudioCommand>(8);
-                let monitor = spawn_wasapi_pump(dev, 0.25, round + 1, tx)
+                let tap: RecordTap = Arc::new(Mutex::new(None));
+                let monitor = spawn_wasapi_pump(dev, 0.25, true, tap, round + 1, tx)
                     .unwrap_or_else(|e| panic!("round {round} failed on {}: {e}", dev.name));
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 if let Ok(AudioCommand::StreamError { message, .. }) = rx.try_recv() {

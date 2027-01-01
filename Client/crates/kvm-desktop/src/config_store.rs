@@ -249,6 +249,33 @@ pub fn screenshot_dir() -> PathBuf {
     base
 }
 
+/// Resolves the active capture folder (`custom` when non-empty, else default `Pictures\KVM-Card`)
+/// and creates it on demand.
+pub fn resolve_capture_dir(custom: Option<&str>) -> Result<PathBuf, String> {
+    let dir = match custom.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => screenshot_dir(),
+    };
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Picks a non-colliding file path `dir/<stem>.<ext>` (appending `-1`, `-2`, … if needed).
+pub fn unique_output_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 1..10_000 {
+        let candidate = dir.join(format!("{stem}-{n}.{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}-{}.{}", std::process::id(), ext))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,5 +438,20 @@ mod tests {
             Config::from_json(&text).expect("parse").schema_version,
             SCHEMA_VERSION
         );
+    }
+
+    #[test]
+    fn unique_output_path_avoids_overwriting_existing_files() {
+        let dir = TempDir::new("unique-capture");
+        let first = unique_output_path(&dir.path, "kvm-20260101-120000", "png");
+        assert_eq!(first.file_name().unwrap(), "kvm-20260101-120000.png");
+        std::fs::write(&first, b"a").expect("write first");
+
+        let second = unique_output_path(&dir.path, "kvm-20260101-120000", "png");
+        assert_eq!(second.file_name().unwrap(), "kvm-20260101-120000-1.png");
+        std::fs::write(&second, b"b").expect("write second");
+
+        let third = unique_output_path(&dir.path, "kvm-20260101-120000", "png");
+        assert_eq!(third.file_name().unwrap(), "kvm-20260101-120000-2.png");
     }
 }

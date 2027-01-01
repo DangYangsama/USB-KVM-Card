@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use egui::Key;
-use kvm_core::config::{Config, MigrationReport, VideoFormatPref};
+use kvm_core::config::{Config, MigrationReport, RecordingFormatPref, VideoFormatPref};
 use kvm_core::{Payload, Reply, ReplyKind, SendPlan, UsbSwitchMode};
 
 use crate::state::{AudioDevice, Tone, VideoDevice, VideoInfo, VideoMode};
@@ -23,6 +23,12 @@ pub struct PlatformCapabilities {
     pub keyboard_lock_in_fullscreen: bool,
     /// Supports capture-card USB audio monitoring and toolbar mute toggle.
     pub audio_monitoring: bool,
+    /// Can pick and persist a local save folder for quick screenshots and recordings.
+    pub capture_directory: bool,
+    /// Supports recording the capture video (and optional audio) stream to a file.
+    pub video_recording: bool,
+    /// Exposes container format preference (Auto / MP4 / WebM) for browser MediaRecorder.
+    pub recording_format_selection: bool,
 }
 
 impl Default for PlatformCapabilities {
@@ -34,8 +40,37 @@ impl Default for PlatformCapabilities {
             hid_user_gesture: false,
             keyboard_lock_in_fullscreen: false,
             audio_monitoring: true,
+            capture_directory: true,
+            video_recording: true,
+            recording_format_selection: false,
         }
     }
+}
+
+/// Destination for a single-frame screenshot capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenshotTarget {
+    /// Save directly into `save_dir` (or platform default / browser Downloads) without a dialog.
+    QuickSave { save_dir: Option<String> },
+    /// Copy the captured PNG/bitmap image straight to the system clipboard.
+    CopyToClipboard,
+    /// Open a Save As dialog (starting in `save_dir` when set).
+    SaveAs { save_dir: Option<String> },
+}
+
+/// Successful screenshot result reported back to the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenshotOutcome {
+    Saved(String),
+    Copied,
+}
+
+/// Final summary of a completed video recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingOutcome {
+    pub path: String,
+    pub duration_secs: u64,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +141,23 @@ pub enum PlatformCommand {
     RunPlan(Box<SendPlan>),
     /// Abandon the running plan and release keys.
     CancelPlan,
-    Screenshot,
+    /// Capture one video frame to clipboard, quick-save folder, or Save As dialog.
+    Screenshot(ScreenshotTarget),
+    /// Open a folder chooser to configure the quick-save / recording directory.
+    PickCaptureDirectory,
+    /// Open the active screenshot/recording folder in the host file manager.
+    OpenCaptureDirectory {
+        save_dir: Option<String>,
+    },
+    /// Start recording the active video stream (and optionally capture audio).
+    StartRecording {
+        save_dir: Option<String>,
+        include_audio: bool,
+        audio_device_index: Option<u32>,
+        format: RecordingFormatPref,
+    },
+    /// Stop and finalize the active recording.
+    StopRecording,
     /// Persist off the UI thread; must not overwrite a config file it could not read unless explicit.
     SaveConfig(Box<Config>),
     /// Like `SaveConfig`, but may replace an unreadable file and clears that protection.
@@ -194,7 +245,18 @@ pub enum PlatformEvent {
     },
     ConfigImportFailed(String),
     ConfigSaved(Result<(), String>),
-    Screenshot(Result<String, String>),
+    Screenshot(Result<ScreenshotOutcome, String>),
+    /// User chose a capture output directory from the native folder picker.
+    CaptureDirectoryPicked(String),
+    /// Screen recording started, stopped, or failed to start.
+    RecordingChanged {
+        active: bool,
+        format: Option<String>,
+        with_audio: bool,
+        error: Option<String>,
+    },
+    /// Finalized recording output (or finalize failure).
+    RecordingFinished(Result<RecordingOutcome, String>),
     Clipboard(Option<String>),
     /// Shell fullscreen state changed (e.g. DOM `fullscreenchange`).
     FullscreenChanged(bool),
