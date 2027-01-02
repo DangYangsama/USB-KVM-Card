@@ -1,4 +1,4 @@
-//! `kvm-selftest` — Single-PC loopback PCB hardware self-test CLI for USB-KVM-Card (Board2).
+//! `kvm-selftest` — Single-PC loopback hardware self-test CLI for USB-KVM-Card (HW Rev 2).
 //!
 //! Exit codes:
 //! - `0`: All executed tests PASSED
@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// Exit codes mandated by Section 3.3 of the Board2 test specification.
+/// Exit codes for the HW Rev 2 self-test CLI.
 pub const EXIT_PASS: u8 = 0;
 pub const EXIT_FAIL: u8 = 1;
 pub const EXIT_PREREQ: u8 = 2;
@@ -79,7 +79,7 @@ pub struct CliConfig {
 impl Default for CliConfig {
     fn default() -> Self {
         Self {
-            board_id: "B2-UNKNOWN".to_string(),
+            board_id: "REV2-UNKNOWN".to_string(),
             usb_size_mib: 1024,
             usb_min_write_mbps: 15.0,
             usb_min_read_mbps: 25.0,
@@ -263,13 +263,13 @@ where
 
 fn print_usage() {
     println!(
-        r#"USB-KVM-Card (Board2) Single-PC PCB Hardware Self-Test Tool (v{})
+        r#"USB-KVM-Card (HW Rev 2) Single-PC PCB Hardware Self-Test Tool (v{})
 
 USAGE:
   kvm-selftest.exe [OPTIONS]
 
 OPTIONS:
-  --board-id <ID>              Board serial/label for JSON report (default: B2-UNKNOWN)
+  --board-id <ID>              Board serial/label for JSON report (default: REV2-UNKNOWN)
   --usb-size-mb <N>            PER USB unbuffered stress size in MiB per side (default: 1024)
   --usb-min-write-mbps <F>     Minimum sustained write speed in MB/s (default: 15.0)
   --usb-min-read-mbps <F>      Minimum sustained read speed in MB/s (default: 25.0)
@@ -287,9 +287,9 @@ EXIT CODES:
   2  Prerequisite environment not ready or invalid arguments
 
 EXAMPLES:
-  kvm-selftest.exe --board-id B2-001
-  kvm-selftest.exe --board-id B2-002 --usb-size-mb 1024 --usb-min-write-mbps 20 --usb-min-read-mbps 28
-  kvm-selftest.exe --board-id B2-003 --uart-port COM5 --skip-manual
+  kvm-selftest.exe --board-id REV2-001
+  kvm-selftest.exe --board-id REV2-002 --usb-size-mb 1024 --usb-min-write-mbps 20 --usb-min-read-mbps 28
+  kvm-selftest.exe --board-id REV2-003 --uart-port COM5 --skip-manual
   kvm-selftest.exe --only usb-switch --usb-size-mb 1024
   kvm-selftest.exe --only video,audio
   kvm-selftest.exe --only hid,led"#,
@@ -433,7 +433,7 @@ mod runner {
     fn print_banner(cfg: &CliConfig) {
         println!("{ANSI_BOLD_CYAN}================================================================={ANSI_RESET}");
         println!(
-            "{ANSI_BOLD_CYAN}  USB-KVM-Card (Board2) PCB Self-Test Tool  v{}{ANSI_RESET}",
+            "{ANSI_BOLD_CYAN}  USB-KVM-Card (HW Rev 2) Self-Test Tool  v{}{ANSI_RESET}",
             env!("CARGO_PKG_VERSION")
         );
         println!("{ANSI_BOLD_CYAN}================================================================={ANSI_RESET}");
@@ -954,8 +954,12 @@ mod runner {
                         if !mc.configured {
                             errs.push("controlled side configured == false".to_string());
                         }
-                        if sw.hw_rev != 2 {
-                            errs.push(format!("hw_rev == {} (expected 2 for Board2)", sw.hw_rev));
+                        if sw.hw_rev != protocol::USB_SWITCH_HW_REV {
+                            errs.push(format!(
+                                "hw_rev == {} (expected HW Rev {})",
+                                sw.hw_rev,
+                                protocol::USB_SWITCH_HW_REV
+                            ));
                         }
                         if !sw.status.slave_vbus_present {
                             errs.push(
@@ -1462,14 +1466,14 @@ mod tests {
     #[test]
     fn parses_default_and_custom_cli_flags() {
         let def = parse_args(std::iter::empty::<&str>()).expect("defaults");
-        assert_eq!(def.board_id, "B2-UNKNOWN");
+        assert_eq!(def.board_id, "REV2-UNKNOWN");
         assert_eq!(def.usb_size_mib, 1024);
         assert_eq!(def.selected.len(), TestCase::ALL.len());
         assert!(!def.skip_manual);
 
         let custom = parse_args([
             "--board-id",
-            "B2-002",
+            "REV2-002",
             "--usb-size-mb",
             "64",
             "--usb-min-write-mbps",
@@ -1487,7 +1491,7 @@ mod tests {
             "out/reports",
         ])
         .expect("custom args");
-        assert_eq!(custom.board_id, "B2-002");
+        assert_eq!(custom.board_id, "REV2-002");
         assert_eq!(custom.usb_size_mib, 64);
         assert!((custom.usb_min_write_mbps - 20.0).abs() < 1e-6);
         assert!((custom.usb_min_read_mbps - 28.5).abs() < 1e-6);

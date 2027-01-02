@@ -6,6 +6,7 @@
 
 use kvm_core::protocol::{
     command, parse_payload, payload_from_input_report, Payload, Reply, UsbSwitchStatus,
+    USB_SWITCH_HW_REV,
 };
 
 /// Builds a `CMD_PIXEL (5)` payload in the firmware's native `GRB` byte order:
@@ -21,8 +22,8 @@ pub struct RawUsbSwitchReply {
     pub status: UsbSwitchStatus,
 }
 
-/// Parses an input report while preserving `hw_rev` from byte 6 for `CMD_USB_SWITCH` so non-Board2
-/// firmware reports a clear diagnostic error instead of a generic unexpected-field error.
+/// Parses an input report while preserving `hw_rev` from byte 6 for `CMD_USB_SWITCH` so unsupported
+/// hardware revisions report a clear diagnostic error instead of a generic unexpected-field error.
 pub fn parse_controller_report(raw: &[u8]) -> Result<(Reply, Option<u8>), String> {
     let payload = payload_from_input_report(raw)
         .ok_or_else(|| format!("Invalid/short HID reply ({} bytes)", raw.len()))?;
@@ -31,9 +32,9 @@ pub fn parse_controller_report(raw: &[u8]) -> Result<(Reply, Option<u8>), String
     } else {
         None
     };
-    if payload[0] == command::USB_SWITCH && payload[6] != 2 {
+    if payload[0] == command::USB_SWITCH && payload[6] != USB_SWITCH_HW_REV {
         return Err(format!(
-            "Unsupported USB switch hw_rev={} (expected Board2 hw_rev=2)",
+            "Unsupported USB switch hw_rev={} (expected HW Rev {USB_SWITCH_HW_REV})",
             payload[6]
         ));
     }
@@ -205,7 +206,7 @@ mod win {
             })
         }
 
-        /// Sends `CMD_USB_SWITCH(mode)` and waits for the Board2 cold-switch state machine to
+        /// Sends `CMD_USB_SWITCH(mode)` and waits for the HW Rev 2 cold-switch state machine to
         /// reach `phase == Idle && !busy && !cooldown` (listening to active pushes + polling).
         pub fn switch_usb_and_wait_idle(
             &self,
@@ -296,10 +297,10 @@ mod tests {
     }
 
     #[test]
-    fn parse_controller_report_checks_board2_hw_rev() {
-        let valid = [6u8, 0, 3, 1, 0, 0, 2, 0x05, 0x01, 0x10];
-        let (reply, hw_rev) = parse_controller_report(&valid).expect("valid Board2 reply");
-        assert_eq!(hw_rev, Some(2));
+    fn parse_controller_report_checks_hw_rev() {
+        let valid = [6u8, 0, 3, 1, 0, 0, USB_SWITCH_HW_REV, 0x05, 0x01, 0x10];
+        let (reply, hw_rev) = parse_controller_report(&valid).expect("valid HW Rev 2 reply");
+        assert_eq!(hw_rev, Some(USB_SWITCH_HW_REV));
         match reply {
             Reply::UsbSwitch(status) => {
                 assert!(status.power);
@@ -313,7 +314,7 @@ mod tests {
         }
 
         let wrong_rev = [6u8, 0, 3, 1, 0, 0, 1, 0x05, 0x01, 0x10];
-        let err = parse_controller_report(&wrong_rev).expect_err("non-Board2 rev must fail");
+        let err = parse_controller_report(&wrong_rev).expect_err("unsupported hw_rev must fail");
         assert!(err.contains("hw_rev=1"));
     }
 }

@@ -140,7 +140,7 @@ static void test_boot_sequence(void)
     assert(led_switch_calls == 0); /* Boot auto-connect does not override startup rainbow. */
     assert(usb_switch_take_reply(reply));
     assert(reply[0] == 6 && reply[2] == 3);
-    assert(reply[3] == 1 && reply[4] == 0 && reply[5] == 0 && reply[6] == 2);
+    assert(reply[3] == 1 && reply[4] == 0 && reply[5] == 0 && reply[6] == USB_SWITCH_HW_REV);
     assert((reply[7] & USB_SWITCH_FLAG_MST_PWR) != 0);
     assert((reply[7] & USB_SWITCH_FLAG_SLV_PWR) == 0);
     assert((reply[7] & USB_SWITCH_FLAG_SLV_VBUS) != 0);

@@ -1,4 +1,4 @@
-//! Structured JSON test report generation and Board2 hardware failure troubleshooting matrix.
+//! Structured JSON test report generation and HW Rev 2 hardware failure troubleshooting matrix.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Top-level JSON report persisted per tested Board2 PCB.
+/// Top-level JSON report persisted per tested HW Rev 2 board.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TestReport {
     pub board_id: String,
@@ -131,8 +131,7 @@ impl TestReport {
     }
 }
 
-/// Maps a failed test ID and symptom message to Board2 PCB hardware troubleshooting suggestions
-/// matching Section 6 of the Board2 test specification.
+/// Maps a failed test ID and symptom message to HW Rev 2 hardware troubleshooting suggestions.
 pub fn troubleshoot_hints(test_id: &str, detail: &str) -> Vec<String> {
     let lower = detail.to_ascii_lowercase();
     let mut hints = Vec::new();
@@ -190,7 +189,7 @@ pub fn troubleshoot_hints(test_id: &str, detail: &str) -> Vec<String> {
                 );
             }
             if lower.contains("hw_rev") {
-                hints.push("确认烧录的是 Board2 量产固件（hw_rev 必须为 2）".to_string());
+                hints.push("确认烧录的是 HW Rev 2 量产固件（hw_rev 必须为 2）".to_string());
             }
             if lower.contains("configured") {
                 hints.push(
@@ -199,7 +198,7 @@ pub fn troubleshoot_hints(test_id: &str, detail: &str) -> Vec<String> {
             }
             if hints.is_empty() {
                 hints.push(
-                    "检查 413D:2107 HID 控制通道是否被其他客户端占用，以及固件版本是否为 Board2"
+                    "检查 413D:2107 HID 控制通道是否被其他客户端占用，以及是否已烧录 HW Rev 2 固件"
                         .to_string(),
                 );
             }
@@ -306,7 +305,7 @@ pub fn sanitize_board_id(id: &str) -> String {
         })
         .collect();
     if cleaned.is_empty() {
-        "B2-UNKNOWN".to_string()
+        "REV2-UNKNOWN".to_string()
     } else {
         cleaned
     }
@@ -443,9 +442,9 @@ mod tests {
 
     #[test]
     fn sanitize_board_id_replaces_unsafe_path_chars() {
-        assert_eq!(sanitize_board_id("B2-001"), "B2-001");
-        assert_eq!(sanitize_board_id("B2/001:test"), "B2_001_test");
-        assert_eq!(sanitize_board_id(""), "B2-UNKNOWN");
+        assert_eq!(sanitize_board_id("REV2-001"), "REV2-001");
+        assert_eq!(sanitize_board_id("REV2/001:test"), "REV2_001_test");
+        assert_eq!(sanitize_board_id(""), "REV2-UNKNOWN");
     }
 
     #[test]
@@ -473,7 +472,7 @@ mod tests {
     #[test]
     fn report_serializes_expected_schema() {
         let report = TestReport {
-            board_id: "B2-001".to_string(),
+            board_id: "REV2-001".to_string(),
             timestamp: "2027-01-01T15:30:00+08:00".to_string(),
             overall_pass: true,
             duration_sec: 148.6,
@@ -493,7 +492,7 @@ mod tests {
             )],
         };
         let value: Value = serde_json::to_value(&report).expect("serialize");
-        assert_eq!(value["board_id"], "B2-001");
+        assert_eq!(value["board_id"], "REV2-001");
         assert_eq!(value["overall_pass"], true);
         assert_eq!(value["results"][0]["id"], "T01");
         assert!(value["results"][0].get("skipped").is_none());

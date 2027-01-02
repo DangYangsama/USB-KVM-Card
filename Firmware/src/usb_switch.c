@@ -401,7 +401,7 @@ bool usb_switch_take_reply(uint8_t out_report[KVM_COMMAND_REPORT_SIZE])
     out_report[3] = (hw_mst_pwr || hw_slv_pwr) ? 1U : 0U;
     out_report[4] = hw_data_sel ? 1U : 0U;
     out_report[5] = hw_data_oe ? 0U : 1U;
-    out_report[6] = 2U; /* hw_rev = 2 (Board2) */
+    out_report[6] = USB_SWITCH_HW_REV;
 
     const bool is_busy =
         phase != USB_SWITCH_PHASE_IDLE && phase != USB_SWITCH_PHASE_COOLDOWN_T4;

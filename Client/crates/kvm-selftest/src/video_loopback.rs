@@ -157,7 +157,7 @@ pub fn average_quadrants(samples: &[QuadrantColors]) -> QuadrantColors {
     }
 }
 
-/// Validates 4-quadrant RGB averages against the Board2 specification:
+/// Validates 4-quadrant RGB averages against the HW Rev 2 self-test specification:
 /// - Red: `R >= 200, G <= 50, B <= 50`
 /// - Green: `G >= 200, R <= 50, B <= 50`
 /// - Blue: `B >= 200, R <= 50, G <= 50`

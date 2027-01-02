@@ -6,6 +6,9 @@
 
 #include "kvm.h"
 
+/* Hardware revision reported in CMD_USB_SWITCH status byte 6 (HW Rev 2). */
+#define USB_SWITCH_HW_REV 2U
+
 typedef enum {
     USB_SWITCH_PHASE_IDLE = 0,
     USB_SWITCH_PHASE_BOOT_WAIT = 1,

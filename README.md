@@ -30,14 +30,14 @@
 - 按接口隔离 HID 状态，支持 `GET/SET_PROTOCOL`、`GET/SET_IDLE`、`GET_REPORT`，复位与重新配置默认回到 Report 协议。
 - 10 字节命令协议，支持键盘、相对/绝对鼠标、鼠标配置查询、LED、复位、WS2812B 灯珠与 USB 切换。
 - 可选 `Dual / BootOnly / AbsOnly` 受控侧拓扑，切换时仅重新枚举被控端 USB，控制端全程在线；拓扑可写入 DataFlash 掉电保存。
-- UART1 115200 调试日志；Board2 硬件 USB 数据切换（双 LM73100 + TS3USB221A 冷切换与掉电保护）。
+- UART1 115200 调试日志；HW Rev 2 硬件 USB 数据切换（双 LM73100 + TS3USB221A 冷切换与掉电保护）。
 - PA13 WS2812B 自治灯效：目标机状态呼吸、键鼠唤醒彩虹及锁定键 / USB 切换 / 拓扑重枚举提示。
 
 ## 快速开始
 
 ### 1. 固件
 
-需要 [PlatformIO](https://platformio.org/)。默认构建环境为 **`ch582f`**（Board2 硬件，默认 `-DKVM_USB_CONTROLLER_PORT=2`；如需调换 USB1/USB2 角色可在 `platformio.ini` 中将 `KVM_USB_CONTROLLER_PORT` 改为 `1`）：
+需要 [PlatformIO](https://platformio.org/)。默认构建环境为 **`ch582f`**（HW Rev 2 硬件，默认 `-DKVM_USB_CONTROLLER_PORT=2`；如需调换 USB1/USB2 角色可在 `platformio.ini` 中将 `KVM_USB_CONTROLLER_PORT` 改为 `1`）：
 
 ```bash
 cd Firmware
@@ -82,14 +82,14 @@ cargo run --release -p kvm-desktop
 
 `MS2109/ms2109-pro.bin` 是烧录给 MS2109 HDMI 采集芯片的 2 KB EEPROM 固件，来自 [matiaspl/ms2109-pro](https://github.com/matiaspl/ms2109-pro) 的 commit [`01307307acbf5ee5aa6a49ae6ad1de27dfd1b817`](https://github.com/matiaspl/ms2109-pro/commit/01307307acbf5ee5aa6a49ae6ad1de27dfd1b817)。
 
-### 5. Board2 PCB 硬件自环测试工具（Windows）
+### 5. HW Rev 2 硬件自环测试工具（Windows）
 
-`Client/crates/kvm-selftest` 是面向 Board2 量产固件的单机自环测试 CLI（`kvm-selftest.exe`），覆盖双 `CH334F` 枚举、HDMI 视音频闭环、双口 HID 键鼠与 LED、PER USB 1 GiB 无缓冲双侧压测、`U8 (LM73100)` 防倒灌、WS2812B 四色自检、DataFlash 跨复位持久化与可选 UART1 启动校验：
+`Client/crates/kvm-selftest` 是面向 HW Rev 2 量产固件的单机自环测试 CLI（`kvm-selftest.exe`），覆盖双 `CH334F` 枚举、HDMI 视音频闭环、双口 HID 键鼠与 LED、PER USB 1 GiB 无缓冲双侧压测、`U8 (LM73100)` 防倒灌、WS2812B 四色自检、DataFlash 跨复位持久化与可选 UART1 启动校验：
 
 ```powershell
 cd Client
 cargo build --release -p kvm-selftest
-.\target\release\kvm-selftest.exe --board-id B2-001
+.\target\release\kvm-selftest.exe --board-id REV2-001
 ```
 
 ## 使用
@@ -114,7 +114,7 @@ cargo build --release -p kvm-selftest
 │   ├── crates/kvm-ui/         egui 界面与交互
 │   ├── crates/kvm-desktop/    Windows 桌面入口：hidapi、Media Foundation 采集、本地持久化
 │   ├── crates/kvm-web/        浏览器 WebAssembly 入口：WebHID、WebGL2 零拷贝视频、音频监听、PWA
-│   └── crates/kvm-selftest/   Board2 单机 PCB 硬件自环测试工具（Windows CLI，`kvm-selftest.exe`）
+│   └── crates/kvm-selftest/   HW Rev 2 单机 PCB 硬件自环测试工具（Windows CLI，`kvm-selftest.exe`）
 ├── MS2109/                    MS2109 采集芯片 EEPROM 固件（ms2109-pro.bin）
 └── .github/workflows/         CI（client.yml）、GitHub Pages（web-pages.yml）与打 tag 发版（release.yml）
 ```
@@ -138,9 +138,9 @@ cargo build --release -p kvm-selftest
 
 `CMD_MOUSE_CFG (8)` 帧：`B[2]=0x00` 查询，`B[2]=0x01` 设置（`B[3]=topology`, `B[4]=flags`），应答 `B[2]=0x80`, `B[3]=topology`, `B[4]=flags`, `B[5]=mouse_proto`, `B[6]=kb_proto`, `B[7]=configured`。`topology`：`0` Dual、`1` BootOnly、`2` AbsOnly；`flags`：`bit0` Boot 模式只发 3 字节，`bit1` 写入 DataFlash。
 
-`CMD_USB_SWITCH (6)` 帧：`B[2]=0` 断开、`1` 控制端（Master）、`2` 被控端（Slave）、`3` 查询。状态帧 `B[2]=3`, `B[3]=power`, `B[4]=select`, `B[5]=enable`, `B[6]=2`（Board2）, `B[7]=hw_flags`（`bit0` `PA4`/`U6`、`bit1` `PA5`/`U8`、`bit2` `PB4` 消抖 `SLV_VBUS`、`bit3` `busy`、`bit4` `cooldown`）、`B[8]=state_cfg`（`bits 0..1` `target_mode`、`bits 2..4` `fsm_phase`、`bits 5..7` 预留 `t2_preset`）、`B[9]=diag`（`bits 0..3` `last_error`：`0=OK, 1=NO_SLAVE_VBUS, 2=BUSY, 3=SLV_VBUS_LOST, 4=INVALID_ARG`；`bits 4..7` 4-bit 递增 `event_seq`），且状态变化、拒切与掉电保护时由固件主动推送。
+`CMD_USB_SWITCH (6)` 帧：`B[2]=0` 断开、`1` 控制端（Master）、`2` 被控端（Slave）、`3` 查询。状态帧 `B[2]=3`, `B[3]=power`, `B[4]=select`, `B[5]=enable`, `B[6]=2`（`hw_rev`，HW Rev 2）, `B[7]=hw_flags`（`bit0` `PA4`/`U6`、`bit1` `PA5`/`U8`、`bit2` `PB4` 消抖 `SLV_VBUS`、`bit3` `busy`、`bit4` `cooldown`）、`B[8]=state_cfg`（`bits 0..1` `target_mode`、`bits 2..4` `fsm_phase`、`bits 5..7` 预留 `t2_preset`）、`B[9]=diag`（`bits 0..3` `last_error`：`0=OK, 1=NO_SLAVE_VBUS, 2=BUSY, 3=SLV_VBUS_LOST, 4=INVALID_ARG`；`bits 4..7` 4-bit 递增 `event_seq`），且状态变化、拒切与掉电保护时由固件主动推送。
 
-板级引脚（Board2）：
+板级引脚（HW Rev 2）：
 - 公共：WS2812B 数据 `PA13`；UART1 调试口 `PA8`/`PA9`（波特率 `115200`）。
 - USB 与 PER 切换：双 `CH334F` 端口默认映射为 `USB2`（`PB13/PB12`）控制端、`USB1`（`PB11/PB10`）被控端（可通过 `-DKVM_USB_CONTROLLER_PORT` 配置）；PER USB 切换使用 `PA4`（`U6`/`MST_VBUS` 理想二极管使能）、`PA5`（`U8`/`SLV_VBUS` 使能）、`PA14`（`U4 TS3USB221A S`）、`PA15`（`U4 OE#`）、`PB4`（`SLV_VBUS` 1:1 分压浮空输入检测）。采用 Break-Before-Make 冷切换（`T1=10 ms / T2=200 ms / T3=30 ms / T4=350 ms`）与 `PB4` 20 ms 消抖掉电安全断开保护。
 

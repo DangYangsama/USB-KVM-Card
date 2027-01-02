@@ -163,7 +163,7 @@ pub fn analyze_tone_channel(samples: &[f32], sample_rate: u32, target_hz: f64) -
     }
 }
 
-/// Validates silence floor RMS and spectral tone metrics against the Board2 specification:
+/// Validates silence floor RMS and spectral tone metrics against the HW Rev 2 self-test specification:
 /// - `noise_rms < 0.02`
 /// - `|peak_hz - target_hz| <= 20.0`
 /// - `snr_db >= 20.0`

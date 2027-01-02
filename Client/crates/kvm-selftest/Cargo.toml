@@ -1,6 +1,6 @@
 [package]
 name = "kvm-selftest"
-description = "Single-PC loopback hardware self-test CLI for USB-KVM-Card Board2 PCBs (Windows)"
+description = "Single-PC loopback hardware self-test CLI for USB-KVM-Card HW Rev 2 (Windows)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

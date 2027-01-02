@@ -994,10 +994,10 @@ mod tests {
         );
     }
 
-    /// Live Board2 PER USB switch check: active pushes, cold-switch timing, cooldown and telemetry.
+    /// Live HW Rev 2 PER USB switch check: active pushes, cold-switch timing, cooldown and telemetry.
     #[test]
-    #[ignore = "requires a connected Board2 KVM Card"]
-    fn board2_usb_switch_round_trip() {
+    #[ignore = "requires a connected HW Rev 2 USB KVM Card"]
+    fn usb_switch_round_trip() {
         use crate::bus::EventBus;
         use kvm_core::protocol::{UsbSwitchError, UsbSwitchPhase};
 
@@ -1022,7 +1022,7 @@ mod tests {
             other => println!("mouse_cfg query result: {other:?}"),
         }
 
-        // 2. Query initial Board2 USB switch telemetry.
+        // 2. Query initial HW Rev 2 USB switch telemetry.
         let initial = query_usb_status(&service, &bus, Duration::from_secs(2))
             .expect("initial usb switch query");
         println!("initial: {initial:?}");

@@ -1,6 +1,6 @@
 //! Windows SetupAPI / CfgMgr32 / USB Hub IOCTL topology and negotiated link speed inspection.
 //!
-//! Verifies Board2 dual-`CH334F` USB topology:
+//! Verifies HW Rev 2 dual-`CH334F` USB topology:
 //! - Master Hub (`ParentHub_Master`) owns `413D:2107` and `MS2109-Pro` (USB 2.0 High-Speed 480 Mbps)
 //! - Slave Hub (`ParentHub_Slave`) owns `413D:2108` (`bcdDevice` tracks controlled topology)
 //! - `ParentHub_Master != ParentHub_Slave`

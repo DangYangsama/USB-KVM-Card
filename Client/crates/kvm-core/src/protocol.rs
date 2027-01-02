@@ -8,6 +8,8 @@ pub const CONTROL_USAGE_PAGE: u16 = 0xFF00;
 pub const PAYLOAD_LEN: usize = 10;
 /// Largest coordinate the firmware accepts (`0..=32767`).
 pub const COORD_MAX: u16 = 32767;
+/// Hardware revision reported in `CMD_USB_SWITCH` byte 6 (`hw_rev`, HW Rev 2).
+pub const USB_SWITCH_HW_REV: u8 = 2;
 
 /// Command bytes, not HID report ids.
 pub mod command {
@@ -382,7 +384,7 @@ impl UsbSwitchError {
     }
 }
 
-/// PER USB switch telemetry reported by the Board2 firmware (`hw_rev == 2`).
+/// PER USB switch telemetry reported by HW Rev 2 firmware (`hw_rev == USB_SWITCH_HW_REV`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbSwitchStatus {
     pub power: bool,
@@ -583,7 +585,7 @@ pub fn parse_payload(payload: &[u8; PAYLOAD_LEN]) -> Result<Reply, ReplyError> {
                     field: payload[2],
                 });
             }
-            if payload[6] != 2 {
+            if payload[6] != USB_SWITCH_HW_REV {
                 return Err(ReplyError::UnexpectedField {
                     command: command::USB_SWITCH,
                     field: payload[6],
@@ -907,7 +909,7 @@ mod tests {
     }
 
     #[test]
-    fn usb_switch_reply_with_non_board2_hw_rev_is_rejected() {
+    fn usb_switch_reply_with_unsupported_hw_rev_is_rejected() {
         for hw_rev in [0u8, 1u8, 3u8] {
             let raw = [6u8, 0, 3, 1, 0, 0, hw_rev, 0, 0, 0];
             assert!(matches!(
